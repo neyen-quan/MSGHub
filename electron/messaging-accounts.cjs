@@ -11,6 +11,9 @@ const EXTRA_ACCOUNTS = [7, 8].flatMap(slot => ['whatsapp', 'telegram'].map(servi
   name: `${service === 'whatsapp' ? 'WhatsApp' : 'Telegram'} ${slot}`
 })));
 const ACCOUNT_CATALOG = [...DEFAULT_ACCOUNTS, ...EXTRA_ACCOUNTS];
+function isExtraAccount(id) {
+  return EXTRA_ACCOUNTS.some(account => account.id === id);
+}
 function serviceFor(id) {
   return ACCOUNT_CATALOG.find(account => account.id === String(id || '').split('::').at(-1))?.service;
 }
@@ -31,4 +34,4 @@ function addAccount(accounts, service, name) {
   const account = EXTRA_ACCOUNTS.find(account => account.service === service && account.id.endsWith(`-${slot}`));
   return [...current, { ...account, name: String(name || '').trim().slice(0, 50) || account.name }];
 }
-module.exports = { MAX_ACCOUNTS, DEFAULT_ACCOUNTS, ACCOUNT_CATALOG, serviceFor, loadAccounts, addAccount };
+module.exports = { MAX_ACCOUNTS, DEFAULT_ACCOUNTS, ACCOUNT_CATALOG, isExtraAccount, serviceFor, loadAccounts, addAccount };

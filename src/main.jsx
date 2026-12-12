@@ -1,12 +1,12 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { MessageCircle, Send, Mail, FolderOpen, Sparkles, ChevronDown, ExternalLink, PanelsTopLeft, Plus, Search, ArrowLeft, File, Folder, Image, FileText, Table2, Film, RefreshCw, HardDrive, ShieldCheck, LayoutGrid, Sun, Moon, Facebook, Linkedin, CalendarDays, FolderPlus, Pencil, Trash2, Columns2, Copy, Scissors, ClipboardPaste, Smartphone, AlarmClock, ListChecks, Volume2, VolumeX } from 'lucide-react';
+import { MessageCircle, Send, Sparkles, ChevronDown, ExternalLink, PanelsTopLeft, Plus, Folder, RefreshCw, ShieldCheck, LayoutGrid, Sun, Moon, FolderPlus, Pencil, Trash2, Columns2, Smartphone, AlarmClock, ListChecks, Volume2, VolumeX } from 'lucide-react';
 import TimerPane, { TimerAlarmOverlay } from './TimerPane.jsx';
 import TasksPane from './TasksPane.jsx';
 import './style.css';
 import messagingAccounts from '../electron/messaging-accounts.cjs';
-const { MAX_ACCOUNTS, loadAccounts, addAccount } = messagingAccounts;
+const { MAX_ACCOUNTS, loadAccounts, addAccount, isExtraAccount } = messagingAccounts;
 
 const LOCAL_CONFIG = window.workhub?.privateConfig || {};
 const EMAILS = [
@@ -25,7 +25,6 @@ const AI_APPS = [
 const DEFAULT_MICROINFLUENCERS_URL = (LOCAL_CONFIG.urls?.microinfluencers || 'https://example.com/');
 const TABS = [
   { id: 'messaging', title: 'Mensajería', icon: MessageCircle },
-  { id: 'documents', title: 'Documentos', icon: FolderOpen },
   { id: 'timer', title: 'Reloj', icon: AlarmClock },
   { id: 'tasks', title: 'Tareas', icon: ListChecks }
 ];
@@ -96,6 +95,7 @@ function loadNavItems() {
     if (item?.type === 'tab' && TAB_IDS.includes(item.id) && !seen.has(item.id)) { result.push({ type: 'tab', id: item.id }); seen.add(item.id); }
     else if (item?.type === 'folder' && typeof item.id === 'string' && typeof item.name === 'string') {
       const children = Array.isArray(item.children) ? item.children.filter(id => TAB_IDS.includes(id) && !seen.has(id)) : [];
+      if (!children.length && item.children?.includes?.('documents')) continue;
       children.forEach(id => seen.add(id));
       result.push({ type: 'folder', id: item.id, name: item.name, open: Boolean(item.open), children });
     }
@@ -178,25 +178,6 @@ function App() {
     } catch { return EMAILS.map(account => account.id); }
   });
   const [calendarAccount, setCalendarAccount] = useState('gmail-laacade');
-  const [folder, setFolder] = useState(() => localStorage.getItem('workhub-folder') || '');
-  const [splitDocs, setSplitDocs] = useState(() => {
-    let saved = [];
-    try { saved = JSON.parse(localStorage.getItem('workhub-docs-panes') || '[]'); } catch {}
-    return [0, 1, 2, 3].map(index => ({ folder: saved[index]?.folder || localStorage.getItem('workhub-folder') || '', stack: Array.isArray(saved[index]?.stack) ? saved[index].stack : [], entries: [], filter: '', selectedPaths: [], selectionAnchor: '' }));
-  });
-  const [updateFolder, setUpdateFolder] = useState('');
-  const [entries, setEntries] = useState([]);
-  const [folderStack, setFolderStack] = useState([]);
-  const [selectedPaths, setSelectedPaths] = useState([]);
-  const [selectionAnchor, setSelectionAnchor] = useState('');
-  const [filter, setFilter] = useState('');
-  const clipboardWrite = useRef(Promise.resolve());
-  const [documentMenu, setDocumentMenu] = useState(null);
-  const [documentStatus, setDocumentStatus] = useState('');
-  const documentBusy = useRef(false);
-  const [patchError, setPatchError] = useState('');
-  const [patchBusy, setPatchBusy] = useState(false);
-  const [patchDragActive, setPatchDragActive] = useState(false);
   const [viewError, setViewError] = useState(null);
   const [layoutKey, setLayoutKey] = useState(0);
   const inDesktop = Boolean(window.workhub);
@@ -243,9 +224,6 @@ function App() {
   useEffect(() => { localStorage.setItem('workhub-global-panels', JSON.stringify(globalPanels)); }, [globalPanels]);
   useEffect(() => { localStorage.setItem('msghub-tab-names', JSON.stringify(tabNames)); }, [tabNames]);
   useEffect(() => { localStorage.setItem('msghub-messaging-app-names', JSON.stringify(messagingAppNames)); }, [messagingAppNames]);
-  useEffect(() => {
-    localStorage.setItem('workhub-docs-panes', JSON.stringify(splitDocs.map(({ folder: root, stack }) => ({ folder: root, stack }))));
-  }, [splitDocs]);
 
   function panelViewId(panel, index = 0) {
     if (!panel) return null;
@@ -257,7 +235,7 @@ function App() {
     if (panel.section === 'ai') { const item = aiTabs.find(candidate => candidate.id === panel.sub) || activeAiTab; return aiViewId(item); }
     return null;
   }
-  const globalViewIds = useMemo(() => globalPanels.map((panel, index) => panel.section === 'documents' ? null : panelViewId(panel, index)), [globalPanels, activeMessageId, selectedMailIds, calendarAccount, aiTabs, activeAiTab]);
+  const globalViewIds = useMemo(() => globalPanels.map((panel, index) => panelViewId(panel, index)), [globalPanels, activeMessageId, selectedMailIds, calendarAccount, aiTabs, activeAiTab]);
   const mixedGlobalPanels = globalPanels.length > 1 && !(globalPanels.every(panel => panel.section === 'ai'));
   const multiAiGlobal = globalPanels.length > 1 && globalPanels.every(panel => panel.section === 'ai');
 
@@ -277,7 +255,7 @@ function App() {
       const overlay = document.querySelector('.overlay-bar, .global-layout-bar');
       const caption = document.querySelector('.remote-label, .mosaic-label, .messaging-mosaic-label');
       const top = (chrome?.getBoundingClientRect().height || 0) + (overlay?.getBoundingClientRect().height || 0) + (caption?.getBoundingClientRect().height || 0);
-      const modalOpen = Boolean(folderDialog || aiChatDialog || messageDialog || documentMenu);
+      const modalOpen = Boolean(tabContext || folderDialog || aiChatDialog || messageDialog);
       if (chrome) {
         const globalIds = modalOpen ? null : mixedGlobalPanels ? globalViewIds : tab === 'messaging' && viewIds.length > 1 ? viewIds : null;
         const aiIds = !modalOpen && (multiAiGlobal ? globalViewIds : tab === 'ai' && !mixedGlobalPanels ? viewIds : null);
@@ -290,7 +268,7 @@ function App() {
     if (chrome) observer.observe(chrome);
     window.addEventListener('resize', update);
     return () => { cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener('resize', update); };
-  }, [inDesktop, viewIds, layoutKey, folderDialog, aiChatDialog, messageDialog, documentMenu, globalViewIds, mixedGlobalPanels, multiAiGlobal, tab, viewTargets]);
+  }, [inDesktop, viewIds, layoutKey, tabContext, folderDialog, aiChatDialog, messageDialog, globalViewIds, mixedGlobalPanels, multiAiGlobal, tab, viewTargets]);
 
   useEffect(() => {
     if (!inDesktop || !window.workhub.onSplitRatiosChanged) return;
@@ -305,8 +283,6 @@ function App() {
     window.workhub.onViewError(e => setViewError(e));
   }, [inDesktop]);
 
-  useEffect(() => window.workhub?.onAttachmentDragStatus?.(setDocumentStatus), []);
-
   useEffect(() => {
     if (!inDesktop || !window.workhub.onAiViewNavigation) return;
     return window.workhub.onAiViewNavigation(({ viewId, url }) => {
@@ -316,155 +292,6 @@ function App() {
     });
   }, [inDesktop, aiTabs]);
 
-  useEffect(() => {
-    const path = folderStack.at(-1) || folder;
-    if (path && inDesktop) window.workhub.listFolder(path).then(setEntries);
-    else setEntries([]);
-  }, [folder, folderStack, inDesktop]);
-
-  useEffect(() => {
-    if (!folder || !inDesktop) { setUpdateFolder(''); return; }
-    let cancelled = false;
-    window.workhub.ensurePatchFolder(folder).then(path => {
-      if (cancelled) return;
-      setUpdateFolder(path || '');
-      if (path && folderStack.length === 0) window.workhub.listFolder(folder).then(items => { if (!cancelled) setEntries(items); });
-    });
-    return () => { cancelled = true; };
-  }, [folder, inDesktop]);
-
-  const splitDocPaths = splitDocs.map((doc, index) => doc.stack.at(-1) || doc.folder || folder);
-  useEffect(() => {
-    if (!inDesktop || !mixedGlobalPanels) return;
-    globalPanels.forEach((pane, index) => {
-      const slot = Number.isInteger(pane.slot) ? pane.slot : index;
-      if (pane.section !== 'documents' || !splitDocPaths[slot]) return;
-      const target = splitDocPaths[slot];
-      window.workhub.listFolder(target).then(items => setSplitDocs(current => current.map((doc, i) => {
-        const currentPath = doc.stack.at(-1) || doc.folder || folder;
-        return i === slot && currentPath === target ? { ...doc, entries: items } : doc;
-      })));
-    });
-  }, [inDesktop, mixedGlobalPanels, globalPanels, splitDocPaths[0], splitDocPaths[1], splitDocPaths[2], splitDocPaths[3], folder]);
-
-  function updateSplitDoc(index, patch) {
-    setSplitDocs(current => current.map((doc, i) => i === index ? { ...doc, ...patch } : doc));
-  }
-  function pickFolder(paneIndex = null) {
-    if (!inDesktop) return;
-    window.workhub.pickFolder().then(value => {
-      if (!value) return;
-      if (paneIndex !== null) updateSplitDoc(paneIndex, { folder: value, stack: [], entries: [], filter: '' });
-      else { setFolder(value); localStorage.setItem('workhub-folder', value); setFolderStack([]); setSelectedPaths([]); setSelectionAnchor(''); }
-    });
-  }
-  async function createDocumentFolder(parent, name, paneIndex = null) {
-    const result = await window.workhub.createFolder(parent, name);
-    if (!result?.ok) throw new Error(result?.error || 'No se pudo crear la carpeta.');
-    const updatedEntries = await window.workhub.listFolder(parent);
-    if (paneIndex === null) setEntries(updatedEntries);
-    else updateSplitDoc(paneIndex, { entries: updatedEntries, selectedPaths: [], selectionAnchor: '' });
-    setDocumentStatus(`Carpeta “${name.trim()}” creada.`);
-  }
-  function isUpdatePath(path) { return Boolean(updateFolder) && path.replace(/[\\/]+$/,'').toLowerCase() === updateFolder.replace(/[\\/]+$/,'').toLowerCase(); }
-  async function dropPatchFiles(event) {
-    event.preventDefault();
-    setPatchDragActive(false);
-    setPatchError('');
-    const files = [...(event.dataTransfer?.files || [])].map(file => window.workhub.getPathForFile(file)).filter(Boolean);
-    if (!files.length) { setPatchError('No pude leer los archivos soltados. Probá arrastrar el ZIP desde el Explorador de Windows.'); return; }
-    const result = await window.workhub.stagePatches(files);
-    if (!result?.ok) { setPatchError(result?.error || 'No se pudo importar el ZIP.'); return; }
-    setEntries(await window.workhub.listFolder(currentFolder));
-  }
-  async function applyPatch(file) {
-    if (!window.confirm('MSG Hub se va a cerrar, aplicar este parche y volver a abrirse. ¿Continuar?')) return;
-    setPatchError('');
-    setPatchBusy(true);
-    const result = await window.workhub.applyPatch(file);
-    if (!result?.ok) { setPatchError(result?.error || 'No se pudo iniciar el parche.'); setPatchBusy(false); }
-  }
-  async function startDocumentDrag(items) {
-    if (!items?.length || !window.workhub?.startFileDrag) return;
-    const result = await window.workhub.startFileDrag(items, 'auto');
-    if (!result?.ok) setDocumentStatus(result?.error || 'No se pudo iniciar el arrastre del archivo.');
-  }
-  async function refreshDocumentsAfterTransfer() {
-    const mainPath = currentFolder;
-    const refreshes = [];
-    if (mainPath) refreshes.push(window.workhub.listFolder(mainPath).then(setEntries));
-    for (let index = 0; index < 4; index++) {
-      const docPanel = globalPanels.find((panel, panelIndex) => panel.section === 'documents' && (Number.isInteger(panel.slot) ? panel.slot : panelIndex) === index);
-      const path = splitDocPaths[index];
-      if (!path || !mixedGlobalPanels || !docPanel) continue;
-      refreshes.push(window.workhub.listFolder(path).then(items => setSplitDocs(current => current.map((doc, i) => {
-        const currentPath = doc.stack.at(-1) || doc.folder || folder;
-        return i === index && currentPath === path ? { ...doc, entries: items } : doc;
-      }))));
-    }
-    await Promise.all(refreshes);
-  }
-  async function dropDocumentFiles(event, destinationFolder) {
-    event.preventDefault();
-    if (!inDesktop) return;
-    const internalPayload = event.dataTransfer?.getData('application/x-workhub-files') || event.dataTransfer?.getData('text/plain') || '';
-    let items = [];
-    if (internalPayload.startsWith('workhub-files:')) {
-      try { items = JSON.parse(internalPayload.slice('workhub-files:'.length)).filter(item => item?.path); } catch { items = []; }
-    }
-    if (!items.length) items = [...(event.dataTransfer?.files || [])].map(file => ({ path: window.workhub.getPathForFile(file) })).filter(item => item.path);
-    if (!items.length) return;
-    const operation = event.ctrlKey ? 'copy' : event.shiftKey ? 'move' : 'auto';
-    event.stopPropagation();
-    await runDocumentAction(async () => {
-      const result = await window.workhub.transferFiles(items, destinationFolder, operation);
-      await refreshDocumentsAfterTransfer();
-      if (result?.cancelled) { setDocumentStatus('Operación cancelada.'); return; }
-      if (!result?.ok) throw new Error(result?.error || 'No se pudieron transferir los elementos.');
-      setDocumentStatus(`${result.transferred ?? items.length} elemento(s) transferidos.`);
-    }, 'Transfiriendo archivos…');
-  }
-  async function runDocumentAction(action, message) {
-    if (documentBusy.current) return;
-    documentBusy.current = true;
-    setDocumentStatus(message);
-    try { await action(); }
-    catch (error) { setDocumentStatus(error.message || 'No se pudo completar la operación.'); }
-    finally { documentBusy.current = false; }
-  }
-  function copyDocumentSelection(items, operation) {
-    if (!items.length) return;
-    setDocumentStatus(operation === 'move' ? 'Preparando para mover…' : 'Copiando al portapapeles…');
-    const pending = clipboardWrite.current.catch(() => {}).then(() => window.workhub.writeFileClipboard(items, operation));
-    clipboardWrite.current = pending;
-    pending.then(result => setDocumentStatus(result?.ok ? `${items.length} elemento(s) listos para pegar.` : result?.error || 'No se pudo usar el portapapeles.'), error => setDocumentStatus(error.message));
-    return pending;
-  }
-  async function pasteDocumentItems(destinationFolder) {
-    return runDocumentAction(async () => {
-      const writeResult = await clipboardWrite.current;
-      if (writeResult?.ok === false) throw new Error(writeResult.error || 'No se pudo copiar la selección.');
-      const clipboard = await window.workhub.readFileClipboard();
-      if (clipboard?.error) throw new Error(clipboard.error);
-      if (!clipboard?.paths?.length) { setDocumentStatus('No hay archivos en el portapapeles.'); return; }
-      const result = await window.workhub.transferFiles(clipboard.paths, destinationFolder, clipboard.operation || 'copy');
-      await refreshDocumentsAfterTransfer();
-      if (result?.cancelled) { setDocumentStatus('Operación cancelada.'); return; }
-      if (!result?.ok) throw new Error(result?.error || 'No se pudieron pegar los archivos.');
-      if (clipboard.operation === 'move') await window.workhub.clearFileClipboard();
-      setDocumentStatus(`${result.transferred ?? clipboard.paths.length} elemento(s) transferidos.`);
-    }, 'Pegando archivos…');
-  }
-  async function deleteDocumentSelection(items) {
-    if (!items.length) return;
-    return runDocumentAction(async () => {
-      const result = await window.workhub.trashFiles(items);
-      await refreshDocumentsAfterTransfer();
-      if (result?.cancelled) { setDocumentStatus('Eliminación cancelada.'); return; }
-      if (!result?.ok) throw new Error(result?.error || 'No se pudieron eliminar los archivos.');
-      setDocumentStatus('Elementos enviados a la Papelera.');
-    }, 'Enviando a la Papelera…');
-  }
   function saveNav(next) {
     setNavItems(next);
     localStorage.setItem('workhub-tab-structure', JSON.stringify(next));
@@ -529,10 +356,6 @@ function App() {
   function submitFolderDialog() {
     const name = folderDialog?.name?.trim();
     if (!name) return;
-    if (folderDialog.mode === 'create-document') {
-      createDocumentFolder(folderDialog.parent, name, folderDialog.paneIndex).then(() => setFolderDialog(null)).catch(error => window.alert(error.message));
-      return;
-    }
     if (folderDialog.mode === 'rename') {
       saveNav(navItems.map(item => item.type === 'folder' && item.id === folderDialog.folderId ? { ...item, name } : item));
     } else if (folderDialog.mode === 'rename-tab') {
@@ -613,8 +436,7 @@ function App() {
     }
   }
   function toggleGlobalPanel(section, sub = null) {
-    const usedDocSlots = new Set(globalPanels.flatMap((panel, index) => panel.section === 'documents' ? [Number.isInteger(panel.slot) ? panel.slot : index] : []));
-    const target = { section, ...(section === 'ai' ? { sub: sub || activeAiTab.id } : {}), ...(section === 'documents' ? { slot: [0,1,2,3].find(value => !usedDocSlots.has(value)) ?? 0 } : {}) };
+    const target = { section, ...(section === 'ai' ? { sub: sub || activeAiTab.id } : {}) };
     const same = panel => panel.section === section && (section !== 'ai' || panel.sub === target.sub);
     let next = globalPanels;
     if (globalPanels.some(same)) next = globalPanels.filter(panel => !same(panel));
@@ -646,45 +468,6 @@ function App() {
     } else { toggleGlobalPanel('ai', activeAiTab.id); setVisibleAiTabIds([activeAiTab.id]); }
     setViewError(null); setLayoutKey(n => n + 1);
   }
-  function addDocumentsPanel() {
-    if (globalPanels.length >= 4) { window.alert('Podés seleccionar hasta cuatro paneles.'); return; }
-    const existingIndex = globalPanels.findIndex(panel => panel.section === 'documents');
-    const existingPanel = existingIndex >= 0 ? globalPanels[existingIndex] : null;
-    const existingSlot = existingPanel ? (Number.isInteger(existingPanel.slot) ? existingPanel.slot : existingIndex) : null;
-    const used = new Set(globalPanels.flatMap((panel, index) => panel.section === 'documents' ? [Number.isInteger(panel.slot) ? panel.slot : index] : []));
-    const slot = [0,1,2,3].find(value => !used.has(value));
-    if (slot == null) { window.alert('Ya tenés cuatro vistas de Documentos abiertas.'); return; }
-    const source = existingSlot == null ? { folder: folder || currentFolder, stack: folderStack } : splitDocs[existingSlot];
-    if (existingSlot != null && !Number.isInteger(existingPanel.slot)) {
-      setSplitDocs(current => current.map((doc, index) => index === existingSlot ? { ...doc, folder: source.folder || currentFolder, stack: source.stack || [], entries: [] } : doc));
-    }
-    setSplitDocs(current => current.map((doc, index) => index === slot ? { ...doc, folder: source.folder || currentFolder, stack: [...(source.stack || [])], entries: [], filter: '', selectedPaths: [], selectionAnchor: '' } : doc));
-    setGlobalPanels(current => [...current.map((panel, index) => panel.section === 'documents' && !Number.isInteger(panel.slot) ? { ...panel, slot: index } : panel), { section: 'documents', slot }]);
-    setTab('documents'); setViewError(null); setLayoutKey(n => n + 1);
-  }
-  function closeDocumentsPanel(slot) {
-    const remaining = globalPanels.filter((panel, index) => !(panel.section === 'documents' && (Number.isInteger(panel.slot) ? panel.slot : index) === slot));
-    if (!remaining.length) return;
-    if (remaining.length === 1 && remaining[0].section === 'documents') {
-      const remainingSlot = Number.isInteger(remaining[0].slot) ? remaining[0].slot : globalPanels.findIndex(panel => panel.section === 'documents');
-      const doc = splitDocs[remainingSlot];
-      if (doc) {
-        setFolder(doc.folder || folder);
-        setFolderStack(doc.stack || []);
-        setEntries(doc.entries || []);
-        setFilter(doc.filter || '');
-        setSelectedPaths(doc.selectedPaths || []);
-        setSelectionAnchor(doc.selectionAnchor || '');
-        if (doc.folder || folder) localStorage.setItem('workhub-folder', doc.folder || folder);
-      }
-      setGlobalPanels([{ section: 'documents' }]);
-      setTab('documents');
-    } else {
-      setGlobalPanels(remaining);
-      if (tab === 'documents' && !remaining.some(panel => panel.section === 'documents')) setTab(remaining.at(-1).section);
-    }
-    setViewError(null); setLayoutKey(n => n + 1);
-  }
   function focusAiChat(id) {
     setActiveAiTabId(id);
     setVisibleAiTabIds([id]);
@@ -706,6 +489,24 @@ function App() {
       setMessageDialog(null);
       focusMessageApp(account.id);
     } catch (error) { setMessageDialogError(error.message); }
+  }
+  async function removeMessageTab(id) {
+    if (!isExtraAccount(id) || !window.confirm(`¿Quitar “${messagingAppName(id)}” de este equipo? La sesión quedará guardada localmente. Si agregás otra cuenta, empezará sin vincular.`)) { setTabContext(null); return; }
+    try {
+      await window.workhub.removeMessageTab(id);
+      const next = messageAccounts.filter(account => account.id !== id);
+      const visible = visibleMessageIds.filter(item => item !== id);
+      if (!visible.length) visible.push(messageOrder.find(item => item !== id) || 'wa-personal');
+      localStorage.setItem('msghub-messaging-accounts', JSON.stringify(next));
+      setMessageAccounts(next);
+      setMessageOrder(current => current.filter(item => item !== id));
+      setMessagingAppNames(({ [id]: removed, ...names }) => names);
+      setMutedMessageIds(current => current.filter(item => item !== id));
+      setVisibleMessageIds(visible);
+      if (activeMessageId === id) setActiveMessageId(visible[0]);
+      setViewError(null);
+    } catch (error) { window.alert('No se pudo quitar la pestaña. ' + error.message); }
+    finally { setTabContext(null); }
   }
   function focusMessageApp(id) {
     setActiveMessageId(id);
@@ -829,162 +630,8 @@ function App() {
     (mixedGlobalPanels ? globalViewIds.filter(Boolean) : viewIds).forEach(id => reloadPanel(id));
     setLayoutKey(n => n + 1);
   }
-  function formatSize(size) {
-    if (size == null) return '';
-    if (size < 1024) return `${size} B`;
-    if (size < 1024 * 1024) return `${(size/1024).toFixed(0)} KB`;
-    return `${(size/1024/1024).toFixed(1)} MB`;
-  }
-  function iconFor(item) {
-    if (item.directory) return Folder;
-    const ext = item.name.split('.').pop().toLowerCase();
-    if (['png','jpg','jpeg','gif','webp','svg'].includes(ext)) return Image;
-    if (['doc','docx','txt','pdf','md'].includes(ext)) return FileText;
-    if (['xls','xlsx','csv'].includes(ext)) return Table2;
-    if (['mp4','mov','mkv'].includes(ext)) return Film;
-    return File;
-  }
-  const currentFolder = folderStack.at(-1) || folder;
   const currentTab = TABS.find(t => t.id === tab);
   const CurrentIcon = currentTab?.icon || PanelsTopLeft;
-  function renderDocumentsPane(paneIndex = null) {
-    const doc = paneIndex === null ? null : splitDocs[paneIndex];
-    const activeFolder = doc ? (doc.stack.at(-1) || doc.folder || folder) : currentFolder;
-    const activeStack = doc ? doc.stack : folderStack;
-    const activeEntries = doc ? doc.entries : entries;
-    const activeFilter = doc ? doc.filter : filter;
-    const selected = doc ? (doc.selectedPaths || []) : selectedPaths;
-    const anchor = doc ? (doc.selectionAnchor || '') : selectionAnchor;
-    const visibleEntries = activeEntries.filter(item => item.name.toLowerCase().includes(activeFilter.toLowerCase()));
-    const setActiveStack = updater => {
-      if (paneIndex === null) { setFolderStack(updater); setSelectedPaths([]); setSelectionAnchor(''); }
-      else setSplitDocs(current => current.map((item, i) => i === paneIndex ? { ...item, stack: typeof updater === 'function' ? updater(item.stack) : updater, selectedPaths: [], selectionAnchor: '' } : item));
-    };
-    const setActiveEntries = updater => paneIndex === null ? setEntries(updater) : setSplitDocs(current => current.map((item, i) => i === paneIndex ? { ...item, entries: typeof updater === 'function' ? updater(item.entries) : updater } : item));
-    const setActiveFilter = value => { paneIndex === null ? (setFilter(value), setSelectedPaths([]), setSelectionAnchor('')) : updateSplitDoc(paneIndex, { filter: value, selectedPaths: [], selectionAnchor: '' }); };
-    const setSelection = (paths, nextAnchor = anchor) => paneIndex === null ? (setSelectedPaths(paths), setSelectionAnchor(nextAnchor)) : updateSplitDoc(paneIndex, { selectedPaths: paths, selectionAnchor: nextAnchor });
-    const folderPicker = () => pickFolder(paneIndex);
-    const refreshFolder = () => window.workhub.listFolder(activeFolder).then(setActiveEntries);
-    const changeFolder = path => { setActiveStack(stack => [...stack, path]); };
-    const goBack = () => setActiveStack(stack => stack.slice(0, -1));
-    const goToProjects = () => {
-      setActiveStack([]);
-      setActiveFilter('');
-      setSelection([],'');
-    };
-    const selectedItems = () => visibleEntries.filter(item => selected.includes(item.path));
-    const displayFolder = (() => {
-      if (!activeFolder.startsWith('zip://')) return activeFolder;
-      const marker = activeFolder.indexOf('!/');
-      if (marker < 0) return activeFolder;
-      try {
-        const archivePath = decodeURIComponent(activeFolder.slice(6, marker));
-        const inner = activeFolder.slice(marker + 2).split('/').filter(Boolean).map(part => decodeURIComponent(part)).join('\\');
-        return inner ? `${archivePath}  ›  ${inner}` : `${archivePath}  ›  (ZIP)`;
-      } catch { return activeFolder; }
-    })();
-    const handleSelect = (event, item) => {
-      const current = selected;
-      if (event.shiftKey && anchor) {
-        const from = visibleEntries.findIndex(entry => entry.path === anchor);
-        const to = visibleEntries.findIndex(entry => entry.path === item.path);
-        if (from >= 0 && to >= 0) {
-          const range = visibleEntries.slice(Math.min(from, to), Math.max(from, to) + 1).map(entry => entry.path);
-          setSelection(event.ctrlKey || event.metaKey ? [...new Set([...current, ...range])] : range, anchor);
-        } else setSelection([item.path], item.path);
-      } else if (event.ctrlKey || event.metaKey) {
-        const next = current.includes(item.path) ? current.filter(value => value !== item.path) : [...current, item.path];
-        setSelection(next, item.path);
-      } else setSelection([item.path], item.path);
-      event.currentTarget.focus();
-    };
-    const handleDocumentKeys = event => {
-      if ((event.target instanceof HTMLInputElement) || (event.target instanceof HTMLTextAreaElement)) return;
-      const modifier = event.ctrlKey || event.metaKey;
-      if (modifier && event.shiftKey && event.key.toLowerCase() === 'n') {
-        event.preventDefault(); setFolderDialog({ mode: 'create-document', name: 'Nueva carpeta', parent: activeFolder, paneIndex });
-      } else if (modifier && event.key.toLowerCase() === 'a') {
-        event.preventDefault(); setSelection(visibleEntries.map(item => item.path), visibleEntries[0]?.path || '');
-      } else if (modifier && ['c','x'].includes(event.key.toLowerCase())) {
-        event.preventDefault(); copyDocumentSelection(selectedItems(), event.key.toLowerCase() === 'x' ? 'move' : 'copy');
-      } else if (modifier && event.key.toLowerCase() === 'v') {
-        event.preventDefault(); pasteDocumentItems(activeFolder);
-      } else if (event.key === 'Delete') {
-        event.preventDefault(); deleteDocumentSelection(selectedItems());
-      } else if (event.key === 'Enter' && selected.length === 1) {
-        event.preventDefault(); const item = visibleEntries.find(entry => entry.path === selected[0]);
-        if (item?.directory) changeFolder(item.path); else if (item) window.workhub.openFile(item.path);
-      }
-    };
-    const onDropOver = event => {
-      const types = [...(event.dataTransfer?.types || [])];
-      if (event.dataTransfer?.files?.length || types.includes('Files') || types.includes('application/x-workhub-files')) {
-        event.preventDefault();
-        if (event.ctrlKey) event.dataTransfer.dropEffect = 'copy';
-        else if (event.shiftKey) event.dataTransfer.dropEffect = 'move';
-        else {
-          const internal = types.includes('application/x-workhub-files');
-          const drive = value => String(value || '').match(/^[a-z]:/i)?.[0]?.toLowerCase() || String(value || '').match(/^\\\\[^\\]+\\[^\\]+/)?.[0]?.toLowerCase() || '';
-          const sourcePath = event.dataTransfer.files[0] ? window.workhub.getPathForFile(event.dataTransfer.files[0]) : '';
-          const sameDrive = internal || (drive(sourcePath) && drive(sourcePath) === drive(activeFolder));
-          event.dataTransfer.dropEffect = sameDrive ? 'move' : 'copy';
-        }
-      }
-    };
-    const rowDragStart = (event, item) => {
-      const items = selected.includes(item.path) ? selectedItems() : [item];
-      if (!selected.includes(item.path)) setSelection([item.path], item.path);
-      const hasMessagingDropTarget = globalPanels.some(panel => panel.section === 'messaging');
-      if (hasMessagingDropTarget && !item.directory) {
-        const unsupported = items.some(entry => entry.directory || entry.path.startsWith('zip://'));
-        if (unsupported) {
-          event.preventDefault();
-          setDocumentStatus('Para adjuntar, elegí archivos normales; primero extraé el contenido de un ZIP.');
-          return;
-        }
-        try {
-          const result = window.workhub.beginAttachmentDrag(items.map(({ path }) => path));
-          if (!result?.token) throw new Error(result?.error || 'No se pudo preparar el arrastre.');
-          event.dataTransfer.setData('application/x-workhub-attachment', result.token);
-          event.dataTransfer.setData('text/plain', `workhub-attachment:${result.token}`);
-          event.dataTransfer.setData('application/x-workhub-files', `workhub-files:${JSON.stringify(items.map(({ path, directory }) => ({ path, directory: Boolean(directory) })))}`);
-          event.dataTransfer.effectAllowed = 'copy';
-          setDocumentStatus('Soltá el archivo sobre el chat para adjuntarlo.');
-        } catch (error) {
-          event.preventDefault();
-          setDocumentStatus(error.message || 'No se pudo preparar el arrastre.');
-        }
-        return;
-      }
-      const payload = JSON.stringify(items.map(({ path, directory }) => ({ path, directory: Boolean(directory) })));
-      event.dataTransfer.effectAllowed = 'copyMove';
-      event.dataTransfer.setData('application/x-workhub-files', `workhub-files:${payload}`);
-      event.dataTransfer.setData('text/plain', `workhub-files:${payload}`);
-    };
-    const showDocumentMenu = (event, item = null) => {
-      event.preventDefault(); event.stopPropagation();
-      const items = item ? (selected.includes(item.path) ? selectedItems() : [item]) : selectedItems();
-      if (item && !selected.includes(item.path)) setSelection([item.path], item.path);
-      setDocumentMenu({ x: Math.min(event.clientX, window.innerWidth - 230), y: Math.min(event.clientY, window.innerHeight - 245), items, folder: activeFolder, paneIndex });
-    };
-    return <div className="documents-page" tabIndex={0} onKeyDownCapture={handleDocumentKeys} onMouseDown={event => { if (!event.target.closest('input,button,[role="button"]')) event.currentTarget.focus({ preventScroll: true }); }} onContextMenu={showDocumentMenu}>
-      <aside className="file-sidebar"><div className="side-overline">ESPACIO DE TRABAJO</div><button className={`side-selected ${activeStack.length ? '' : 'at-root'}`} aria-current={activeStack.length ? undefined : 'page'} title="Volver a la carpeta principal de proyectos" onClick={goToProjects}><FolderOpen size={17}/> Proyectos</button><div className="side-note"><HardDrive size={16}/><span>Acceso a una carpeta local de este equipo</span></div><div className="side-security"><ShieldCheck size={16}/><span>Los archivos se abren desde su ubicación original. No se copian a la app.</span></div></aside>
-      <section className="file-content" onDragOver={onDropOver} onDrop={event=>dropDocumentFiles(event,activeFolder)}>
-        <div className="file-heading"><div><div className="breadcrumb">MI ESPACIO <span>/</span> DOCUMENTOS{isUpdatePath(activeFolder) && <><span>/</span> ACTUALIZACION</>}</div><h1>{isUpdatePath(activeFolder) ? 'Actualizaciones de MSG Hub' : 'Carpeta de proyectos'}</h1><p>{isUpdatePath(activeFolder) ? 'Soltá aquí el ZIP del parche o guardalo en esta carpeta. Después elegí Aplicar y reiniciar.' : 'Explorá, seleccioná y organizá tus archivos.'}</p></div><button className="primary-button" onClick={folderPicker}><FolderOpen size={16}/>{(doc?.folder || folder) ? 'Cambiar carpeta' : 'Elegir carpeta'}</button></div>
-        {!(doc?.folder || folder) ? <div className="empty-folder"><div className="empty-icon"><FolderOpen size={28}/></div><h2>Elegí tu carpeta de proyectos</h2><p>Cuando la crees, seleccionála acá. MSG Hub recordará esta ubicación para la próxima vez.</p><button className="primary-button" onClick={folderPicker}>Seleccionar carpeta</button></div> : <>
-          <div className="path-row"><button className="back-button" onClick={goBack} disabled={!activeStack.length}><ArrowLeft size={16}/></button><div className="path-text"><FolderOpen size={15}/><span title={displayFolder}>{displayFolder}</span></div><div className="searchbox"><Search size={15}/><input placeholder="Buscar en esta carpeta" value={activeFilter} onChange={e=>setActiveFilter(e.target.value)}/></div><span className="file-selection-count">{selected.length ? `${selected.length} seleccionados` : ''}</span><button className="icon-button" disabled={!selected.length} onClick={()=>copyDocumentSelection(selectedItems(),'copy')} title="Copiar (Ctrl+C)"><Copy size={15}/></button><button className="icon-button" disabled={!selected.length} onClick={()=>copyDocumentSelection(selectedItems(),'move')} title="Cortar (Ctrl+X)"><Scissors size={15}/></button><button className="icon-button" onClick={()=>pasteDocumentItems(activeFolder)} title="Pegar (Ctrl+V)"><ClipboardPaste size={15}/></button><button className="icon-button" disabled={!selected.length} onMouseDown={event=>{if(event.button===0){event.preventDefault();startDocumentDrag(selectedItems());}}} title="Mantené presionado y arrastrá la selección a Mensajería"><ExternalLink size={15}/></button><button className="icon-button" onClick={refreshFolder} title="Actualizar"><RefreshCw size={15}/></button></div>
-          {patchError && <div className="patch-error" role="alert">{patchError}</div>}
-          <div className={`file-table ${isUpdatePath(activeFolder) ? 'is-update-folder' : ''}`} tabIndex={0} onClick={event=>{if(event.target===event.currentTarget)event.currentTarget.focus();}}>
-            <div className="file-table-head"><span>Nombre</span><span>Tipo</span><span>{isUpdatePath(activeFolder)?'Acción':'Tamaño'}</span></div>
-            {visibleEntries.map(item=>{const Icon=iconFor(item);const patchFile=isUpdatePath(activeFolder)&&!item.directory&&item.name.toLowerCase().endsWith('.zip');return <div className={`file-row ${selected.includes(item.path)?'selected':''}`} role="button" aria-selected={selected.includes(item.path)} tabIndex={0} draggable onDragStart={event=>rowDragStart(event,item)} onContextMenu={event=>showDocumentMenu(event,item)} onDragOver={onDropOver} onDrop={event=>{event.stopPropagation();dropDocumentFiles(event,item.directory && !item.archive ? item.path : activeFolder);}} key={item.path} onDoubleClick={()=>item.directory?changeFolder(item.path):window.workhub.openFile(item.path)} onClick={event=>handleSelect(event,item)} onKeyDown={event=>{if(event.key===' '){event.preventDefault();handleSelect({...event,ctrlKey:true,currentTarget:event.currentTarget},item);}}}><span className="file-name"><Icon size={18} className={item.directory?'folder-color':''}/>{item.name}</span><span>{item.directory?'Carpeta':item.name.split('.').pop().toUpperCase()}</span><span>{patchFile?<button className="patch-apply-button" disabled={patchBusy} onClick={event=>{event.stopPropagation();applyPatch(item.path);}}>Aplicar y reiniciar</button>:item.directory?'—':formatSize(item.size)}</span></div>;})}
-            {visibleEntries.length===0&&<div className="no-files">{isUpdatePath(activeFolder)?'Soltá aquí el ZIP de actualización.':'Esta carpeta está vacía.'}</div>}
-          </div>
-          <div className="document-status" role="status">{documentStatus}</div><div className="file-footnote">Seleccioná varios elementos con Ctrl o Shift. Ctrl+C copia, Ctrl+X corta y Ctrl+V pega. Arrastrá para mover según las reglas de Windows; los archivos dentro de un ZIP se extraen al soltarlos en otra carpeta.</div>
-        </>}
-      </section>
-    </div>;
-  }
-
   return <div className="app-shell" data-theme={theme}>
     <header className="chrome">
       <div className="titlebar">
@@ -1013,6 +660,7 @@ function App() {
       </nav>
       {tabContext && <div className="tab-context-backdrop" onClick={() => setTabContext(null)} onContextMenu={event => { event.preventDefault(); setTabContext(null); }}><div className="tab-context-menu" style={{ left: Math.min(tabContext.x, window.innerWidth - 230), top: Math.min(tabContext.y, window.innerHeight - 220) }} onClick={event => event.stopPropagation()}>
         <button onClick={() => handleTabContext('rename', tabContext.target)}><Pencil size={14}/>Cambiar nombre</button>
+        {inDesktop && tabContext.target.type === 'messaging-app' && isExtraAccount(tabContext.target.id) && <button onClick={() => removeMessageTab(tabContext.target.id)}><Trash2 size={14}/>Quitar pestaña</button>}
         {tabContext.target.type === 'folder' && <button onClick={() => handleTabContext('delete', tabContext.target)}><Trash2 size={14}/>Eliminar carpeta y dejar pestañas afuera</button>}
         {tabContext.target.type === 'tab' && <><button onClick={() => handleTabContext('create', tabContext.target)}><FolderPlus size={14}/>Crear carpeta con esta pestaña</button>{navItems.filter(item => item.type === 'folder').map(group => <button key={group.id} onClick={() => handleTabContext(`move:${group.id}`, tabContext.target)}><Folder size={14}/>Mover a {group.name}</button>)}{navItems.some(item => item.type === 'folder' && item.children.includes(tabContext.target.id)) && <button onClick={() => handleTabContext('ungroup', tabContext.target)}><ExternalLink size={14}/>Sacar de la carpeta</button>}</>}
       </div></div>}
@@ -1041,24 +689,14 @@ function App() {
       <div><button type="button" onClick={() => setAiChatDialog(null)}>Cancelar</button><button type="submit">Abrir subpestaña</button></div>
     </form></div>, document.body)}
 
-    {documentMenu && createPortal(<div className="document-menu-backdrop" onMouseDown={() => setDocumentMenu(null)} onContextMenu={event => { event.preventDefault(); setDocumentMenu(null); }}><div className="document-menu" role="menu" style={{left:documentMenu.x,top:documentMenu.y}} onMouseDown={event=>event.stopPropagation()}>
-      <button role="menuitem" disabled={documentMenu.folder.startsWith('zip://')} onClick={()=>{setFolderDialog({mode:'create-document',name:'Nueva carpeta',parent:documentMenu.folder,paneIndex:documentMenu.paneIndex});setDocumentMenu(null);}}>Nueva carpeta <span>Ctrl+Mayús+N</span></button>
-      <div className="document-menu-separator"/>
-      <button role="menuitem" disabled={!documentMenu.items.length} onMouseDown={event=>{if(event.button===0){event.preventDefault();startDocumentDrag(documentMenu.items);setDocumentMenu(null);}}}>Arrastrar a otra vista <span>WhatsApp · Telegram</span></button>
-      <button role="menuitem" disabled={!documentMenu.items.length} onClick={()=>{copyDocumentSelection(documentMenu.items,'copy');setDocumentMenu(null);}}>Copiar <span>Ctrl+C</span></button>
-      <button role="menuitem" disabled={!documentMenu.items.length} onClick={()=>{copyDocumentSelection(documentMenu.items,'move');setDocumentMenu(null);}}>Cortar <span>Ctrl+X</span></button>
-      <button role="menuitem" onClick={()=>{pasteDocumentItems(documentMenu.folder);setDocumentMenu(null);}}>Pegar <span>Ctrl+V</span></button>
-      <button role="menuitem" disabled={!documentMenu.items.length || documentMenu.items.some(item=>item.path.startsWith('zip://'))} onClick={()=>{deleteDocumentSelection(documentMenu.items);setDocumentMenu(null);}}>Eliminar <span>Supr · Papelera</span></button>
-    </div></div>,document.body)}
     {mixedGlobalPanels ? <>
       <section className="global-layout-bar"><span>{globalPanels.length} paneles seleccionados</span>{globalPanels.map((panel, panelIndex) => panel.section === 'ai' && <label key={`ai-choice-${panelIndex}`}>Chat IA {globalPanels.filter(item => item.section === 'ai').length > 1 ? globalPanels.filter(item => item.section === 'ai').findIndex(item => item === panel) + 1 : ''}<select value={panel.sub || activeAiTab.id} onChange={event => { const id = event.target.value; setGlobalPanels(current => current.map((item, index) => index === panelIndex ? { ...item, sub: id } : item)); setActiveAiTabId(id); }} aria-label={`Chat de IA en el panel ${panelIndex + 1}`}>{aiTabs.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>)}{globalPanels.some(panel => panel.section === 'ai') && <label className="add-ai-panel">Agregar chat IA<select value={activeAiTab.id} onChange={event => setActiveAiTabId(event.target.value)} aria-label="Elegir chat de IA para agregar">{aiTabs.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select><button type="button" disabled={globalPanels.some(panel => panel.section === 'ai' && panel.sub === activeAiTab.id) || globalPanels.filter(panel => panel.section === 'ai').length >= 2 || globalPanels.length >= 4} onClick={() => toggleAiChatVisible(activeAiTab.id)} aria-label="Agregar chat de IA seleccionado" title="Agregar este chat como otro panel"><Plus size={14}/></button></label>}{globalPanels.some(panel => panel.section === 'microinfluencers') && <div className="micro-url-controls"><input aria-label="Enlace de vista previa de Microinfluencers" value={microUrlDraft} onChange={event => setMicroUrlDraft(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); applyMicroUrl(); } }} placeholder="Pegá el enlace de vista previa"/><button type="button" onClick={applyMicroUrl} title="Guardar enlace y recargar la vista"><RefreshCw size={13}/></button><small>390 × 844</small></div>}<span>Marcá o desmarcá pestañas para cambiar la vista · arrastrá los divisores para ajustar</span></section>
       <main className={`split-stage split-stage-${globalPanels.length}`} style={{ gridTemplateColumns: globalPanels.length === 3 ? `minmax(0, ${aiGridRatios.x}fr) minmax(0, ${aiGridRatios.x2-aiGridRatios.x}fr) minmax(0, ${100-aiGridRatios.x2}fr)` : globalPanels.length >= 2 ? `minmax(0, ${aiGridRatios.x}fr) minmax(0, ${100-aiGridRatios.x}fr)` : 'minmax(0,1fr)', gridTemplateRows: globalPanels.length === 4 ? `minmax(0, ${aiGridRatios.y}fr) minmax(0, ${100-aiGridRatios.y}fr)` : 'minmax(0,1fr)' }}>
         {globalPanels.map((pane, index) => {
-          const title = pane.section === 'ai' ? (aiTabs.find(item => item.id === pane.sub)?.name || 'IA') : pane.section === 'documents' ? `${tabName('documents')} · ${index + 1}` : tabName(pane.section);
-          const docSlot = Number.isInteger(pane.slot) ? pane.slot : index;
-          return <section className={`split-pane ${pane.section === 'documents' ? 'split-documents' : ''} ${pane.section === 'timer' ? 'split-timer' : ''} ${pane.section === 'tasks' ? 'split-kanban' : ''}`} key={`${pane.section}-${pane.sub || pane.slot || ''}-${index}`} aria-label={title}>
-            <div className="global-panel-name" onContextMenu={event => { event.preventDefault(); setTabContext({ x: event.clientX, y: event.clientY, target: { type: 'tab', id: pane.section } }); }} title="Clic derecho para cambiar el nombre"><span>{title}</span>{pane.section === 'documents' && globalPanels.length > 1 && <button type="button" className="global-panel-close" onClick={() => closeDocumentsPanel(docSlot)} aria-label={`Cerrar ${title}`} title={`Cerrar ${title}`}>×</button>}</div>
-            {pane.section === 'documents' ? renderDocumentsPane(docSlot) : pane.section === 'timer' ? <TimerPane/> : pane.section === 'tasks' ? <TasksPane/> : !inDesktop ? <div className="preview-notice"><div className="notice-icon"><Columns2 size={20}/></div><div><strong>Vista disponible en MSG Hub de escritorio</strong><p>Iniciá la app para mostrar este servicio.</p></div></div> : null}
+          const title = pane.section === 'ai' ? (aiTabs.find(item => item.id === pane.sub)?.name || 'IA') : tabName(pane.section);
+          return <section className={`split-pane ${pane.section === 'timer' ? 'split-timer' : ''} ${pane.section === 'tasks' ? 'split-kanban' : ''}`} key={`${pane.section}-${pane.sub || pane.slot || ''}-${index}`} aria-label={title}>
+            <div className="global-panel-name" onContextMenu={event => { event.preventDefault(); setTabContext({ x: event.clientX, y: event.clientY, target: { type: 'tab', id: pane.section } }); }} title="Clic derecho para cambiar el nombre"><span>{title}</span></div>
+            {pane.section === 'timer' ? <TimerPane/> : pane.section === 'tasks' ? <TasksPane/> : !inDesktop ? <div className="preview-notice"><div className="notice-icon"><Columns2 size={20}/></div><div><strong>Vista disponible en MSG Hub de escritorio</strong><p>Iniciá la app para mostrar este servicio.</p></div></div> : null}
           </section>;
         })}
       </main>
@@ -1139,11 +777,11 @@ function App() {
     </section>}
 
     {tab === 'microinfluencers' && <section className="overlay-bar micro-preview-bar"><Smartphone size={15}/><span>Vista móvil</span><div className="micro-url-controls"><input aria-label="Enlace de vista previa de Microinfluencers" value={microUrlDraft} onChange={event => setMicroUrlDraft(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); applyMicroUrl(); } }} placeholder="Pegá el enlace de vista previa"/><button type="button" onClick={applyMicroUrl} title="Guardar enlace y recargar"><RefreshCw size={14}/></button><small>390 × 844</small></div></section>}
-    {tab === 'timer' ? <TimerPane/> : tab === 'tasks' ? <TasksPane/> : tab === 'documents' ? renderDocumentsPane() : <main className={`remote-stage stage-${tab} ${tab === 'microinfluencers' ? 'micro-preview-stage' : ''}`}>
+    {tab === 'timer' ? <TimerPane/> : tab === 'tasks' ? <TasksPane/> : <main className={`remote-stage stage-${tab} ${tab === 'microinfluencers' ? 'micro-preview-stage' : ''}`}>
       {!inDesktop && <div className="preview-notice"><div className="notice-icon"><CurrentIcon size={20}/></div><div><strong>La vista de servicios aparece en la app de escritorio</strong><p>Esta pantalla es una previsualización. Iniciá la app para conectar tus cuentas de WhatsApp y Telegram.</p></div><span className="preview-pill">VISTA PREVIA</span></div>}
       {tab === 'gmail' && <div className="mosaic-label">VISTA CONJUNTA <span>· {selectedMailIds.length} {selectedMailIds.length === 1 ? 'cuenta' : 'cuentas'}</span></div>}
       {tab === 'messaging' && <div className="messaging-mosaic-label" style={{ display: 'grid', gridTemplateColumns: viewIds.length === 3 ? `minmax(0, ${aiGridRatios.x}fr) minmax(0, ${aiGridRatios.x2-aiGridRatios.x}fr) minmax(0, ${100-aiGridRatios.x2}fr)` : viewIds.length === 2 ? `minmax(0, ${aiGridRatios.x}fr) minmax(0, ${100-aiGridRatios.x}fr)` : 'minmax(0,1fr)' }}>{viewIds.map(id=>{const app=MESSAGING_APPS.find(a=>a.id===id);const Icon=app.icon;return <div className="ai-panel-label" key={id}><Icon size={14}/><span>{messagingAppName(app.id)}</span></div>})}</div>}
-      {inDesktop && tab !== 'documents' && <div className="remote-background"/>}
+      {inDesktop && <div className="remote-background"/>}
     </main>}
     </>}
     <TimerAlarmOverlay visible={tab !== 'timer'}/>

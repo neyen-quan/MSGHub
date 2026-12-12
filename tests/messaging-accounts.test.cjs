@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { DEFAULT_ACCOUNTS, ACCOUNT_CATALOG, loadAccounts, addAccount, serviceFor } = require('../electron/messaging-accounts.cjs');
+const { DEFAULT_ACCOUNTS, ACCOUNT_CATALOG, isExtraAccount, loadAccounts, addAccount, serviceFor } = require('../electron/messaging-accounts.cjs');
 const { applyMessagingAudioPreferences, applyMessagingAudioMode } = require('../electron/audio-mode.cjs');
 test('existing six session IDs survive additions and a saved/reloaded configuration', () => {
   for (const first of ['whatsapp', 'telegram']) for (const second of ['whatsapp', 'telegram']) {
@@ -26,4 +26,10 @@ test('new independent profiles honor global and per-account audio preferences', 
   assert.ok([...views.values()].every(v => v.webContents.muted));
   applyMessagingAudioPreferences(views, ['wa-extra-7', 'telegram-extra-8']);
   for (const [id, v] of views) assert.equal(v.webContents.muted, ['split::wa-extra-7', 'split::telegram-extra-8'].includes(id));
+});
+
+test('only optional tabs can be removed, never historic sessions or arbitrary identifiers', () => {
+  for (const {id} of DEFAULT_ACCOUNTS) assert.equal(isExtraAccount(id), false);
+  for (const id of ['wa-extra-7','wa-extra-8','telegram-extra-7','telegram-extra-8']) assert.equal(isExtraAccount(id), true);
+  for (const id of ['wa-extra-9','global-1::wa-extra-7','../wa-extra-7',null]) assert.equal(isExtraAccount(id), false);
 });

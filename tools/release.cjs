@@ -61,6 +61,12 @@ async function build(){
  if(!fs.existsSync(full))throw Error('Falta el paquete completo.');const target=JSON.parse(fs.readFileSync(path.join(out,'assets/msghub-installation.json')));
  const asset=file=>({url:'https://github.com/'+repo+'/releases/download/'+tag+'/'+path.basename(file),size:fs.statSync(file).size,sha256:hash(file)});
  const feed={schema:1,product:'MSGHub',appId:engine.APP_ID,version:p.version,patches:[],full:asset(full)};
+ const setupName='MSGHub-'+p.version+'-Setup-x64.exe';
+ const existing=settings.reuseOwn && getRelease(tag);
+ const setup=existing && filesOfRelease(existing).has(setupName)
+  ? downloadAsset(existing,setupName,releaseDir)
+  : await require('./setup.cjs').buildSetup(root,full,target,engine);
+ feed.installer=asset(setup);
  if(settings.base){
   const base=settings.base;const file=path.join(releaseDir,'MSGHub-'+p.version+'-from-'+base.version+'-patch.zip');
   run(process.env.PYTHON||'python',[path.join(tools,'package-files.py'),'patch',out,path.join(base.directory,'assets/msghub-installation.json'),file]);
@@ -68,7 +74,7 @@ async function build(){
  }
  feed.transitions=require(path.join(tools,'transition-package.cjs')).build(out,releaseDir,repo,p.version);
  const recovery=path.join(releaseDir,'MSGHub-'+p.version+'-Recovery.zip');run(process.env.PYTHON||'python',[path.join(tools,'package-files.py'),'recovery',path.join(tools,'recovery'),recovery]);feed.recoveryTool=asset(recovery);
- for(const file of fs.readdirSync(releaseDir).filter(n=>n.endsWith('.zip')))fs.writeFileSync(path.join(releaseDir,file+'.sha256'),hash(path.join(releaseDir,file))+'  '+file+'\n');
+ for(const file of fs.readdirSync(releaseDir).filter(n=>n.endsWith('.zip')||n===setupName))fs.writeFileSync(path.join(releaseDir,file+'.sha256'),hash(path.join(releaseDir,file))+'  '+file+'\n');
  fs.writeFileSync(path.join(releaseDir,'latest.json'),JSON.stringify(feed,null,2)+'\n');
  console.log('Paquete completo, parche exacto y canal generados.');
  return {feed,target};
@@ -76,9 +82,12 @@ async function build(){
 async function verifyRelease(tag,{publicChannel=false}={}){
  const release=getRelease(tag);if(!release)throw Error('No existe la release esperada.');const directory=path.join(root,'.build/verify-release',tag);const feedPath=downloadAsset(release,'latest.json',directory),feed=JSON.parse(fs.readFileSync(feedPath,'utf8'));
  if(feed.version!==tag.slice(1)||feed.product!=='MSGHub'||feed.appId!==engine.APP_ID)throw Error('El canal publicado tiene otra identidad.');
- const all=[feed.full,...feed.patches,...(feed.transitions||[]),...(feed.repair?[feed.repair]:[]),...(feed.recoveryTool?[feed.recoveryTool]:[])];
+ const all=[feed.full,...(feed.installer?[feed.installer]:[]),...feed.patches,...(feed.transitions||[]),...(feed.repair?[feed.repair]:[]),...(feed.recoveryTool?[feed.recoveryTool]:[])];
  for(const asset of all){const prefix='https://github.com/'+repo+'/releases/download/'+tag+'/';if(!asset.url.startsWith(prefix))throw Error('URL de asset fuera de la release.');const name=asset.url.slice(prefix.length);if(name.includes('/')||name.includes('..'))throw Error('Nombre de asset inválido.');const file=downloadAsset(release,name,directory);if(fs.statSync(file).size!==asset.size||hash(file)!==asset.sha256)throw Error('El asset publicado no coincide con el canal: '+name);const side=downloadAsset(release,name+'.sha256',directory);if(fs.readFileSync(side,'utf8').split(/\s/)[0]!==asset.sha256)throw Error('El archivo SHA-256 no coincide.');
   if(asset===feed.full)await extractFull(file,path.join(directory,'full'),feed.version);
+  else if(asset===feed.installer){
+   if(name!=='MSGHub-'+feed.version+'-Setup-x64.exe'||fs.readFileSync(file).toString('ascii',0,2)!=='MZ')throw Error('Instalador de Windows inválido.');
+  }
   else if(asset===feed.recoveryTool){const files=engine.unzip(fs.readFileSync(file));if(files.size!==3||!['RECUPERAR-MSG-HUB.vbs','recuperar.ps1','LEEME.txt'].every(n=>files.has(n))||!files.get('recuperar.ps1').toString('utf8').includes('agency.neyen.msghub'))throw Error('Herramienta de recuperación inválida.');}
   else if(asset===feed.repair)verifyRepair(file,feed.version);
   else if((feed.transitions||[]).includes(asset))require(path.join(tools,'transition-package.cjs')).validate(fs.readFileSync(file),asset.from,feed.version);
@@ -98,9 +107,9 @@ async function verifyRelease(tag,{publicChannel=false}={}){
 async function publish(){
  const tag='v'+pkg().version,source=process.env.MSGHUB_SOURCE_SHA||process.env.GITHUB_SHA,dir=path.join(root,'release');let release=getRelease(tag);
  if(release&&!release.draft){await verifyRelease(tag);console.log('Release publicada inmutable: no se sobrescribe ningún archivo.');return;}
- if(!release){release=JSON.parse(gh('api','--method','POST','repos/'+repo+'/releases','-f','tag_name='+tag,'-f','target_commitish='+source,'-f','name=MSGHub '+pkg().version,'-f','body=Instalación nueva o reparación: Windows-x64.zip. Actualización: Actualizar programa → Buscar actualizaciones → Descargar e instalar. ZIP local disponible.','-F','draft=true'));knownReleases.set(tag,release.id);}
+ if(!release){release=JSON.parse(gh('api','--method','POST','repos/'+repo+'/releases','-f','tag_name='+tag,'-f','target_commitish='+source,'-f','name=MSGHub '+pkg().version,'-f','body=Para instalar en otra PC con Windows x64, descargá [MSGHub-'+pkg().version+'-Setup-x64.exe](https://github.com/'+repo+'/releases/download/'+tag+'/MSGHub-'+pkg().version+'-Setup-x64.exe) y elegí **Instalar y abrir**. Vinculá tus cuentas en ese equipo.\n\nSi ya tenés MSG Hub, usá **Actualizar programa → Buscar actualizaciones → Descargar e instalar**.','-F','draft=true'));knownReleases.set(tag,release.id);}
 
- const fullName='MSGHub-'+pkg().version+'-Windows-x64.zip';const entries=[fullName,...fs.readdirSync(dir).filter(n=>n!==fullName&&(n.endsWith('.zip')||n.endsWith('.zip.sha256')))];entries.push('latest.json');
+ const fullName='MSGHub-'+pkg().version+'-Windows-x64.zip';const entries=[fullName,...fs.readdirSync(dir).filter(n=>n!==fullName&&(/\.(zip|exe)(\.sha256)?$/.test(n)))];entries.push('latest.json');
  const existing=filesOfRelease(release);
  for(const name of entries){const local=path.join(dir,name);if(existing.has(name)){const previous=downloadAsset(release,name,path.join(root,'.build/existing-assets'));if(hash(previous)!==hash(local))throw Error('El asset '+name+' ya existe con otros bytes; se conserva, no se sobrescribe.');}else gh('api','--method','POST','https://uploads.github.com/repos/'+repo+'/releases/'+release.id+'/assets?name='+encodeURIComponent(name),'--input',local,'-H','Content-Type: application/octet-stream');}
  await verifyRelease(tag);let latest;try{latest=api('repos/'+repo+'/releases/latest');}catch{}

@@ -11,3 +11,9 @@ Recuperación: Actions → Publicar MSGHub → Run workflow desde main, indicand
 El ZIP único de transición admite 1.6.0 y 1.6.1 y se instala mediante el ZIP compatible con el botón Actualizar antiguo. Al reiniciar se abre el instalador independiente que prepara el lanzador estable y el motor verificado; reutiliza el runtime local si sus hashes coinciden. Si el runtime requerido es distinto, descarga el paquete publicado y extrae solo sus archivos necesarios. Las actualizaciones posteriores se realizan online.
 
 Las pruebas Windows cubren el EXE, el icono Win32 y el recurso de barra de tareas, un modal nativo real, retención del ZIP durante el modal, instalación y recuperación con progress.json bloqueado por un proceso Windows, conservación de datos sintéticos, y el parche real contra la base publicada.
+
+El paso de publicación compila Setup.cs con el compilador de .NET Framework
+de Windows x64. Incluye el ZIP completo como recurso y comprueba su SHA-256.
+Antes de publicar se prueba la extracción en una ruta temporal, se verifica
+el inventario y se comprueba que una segunda instalación no sobrescriba la primera.
+El instalador y su SHA-256 acompañan al parche y al canal online.

@@ -17,3 +17,8 @@
 Mover la carpeta completa conserva el perfil, el origen y las sesiones. El arranque
 repara únicamente accesos propios según AppUserModelID y no toca otros programas.
 La transición debe capturar la configuración antigua antes de sustituir fuentes.
+
+Al quitar una pestaña adicional, `messaging-profiles.json` registra un identificador
+nuevo para el próximo uso de ese espacio. Las particiones anteriores se conservan.
+El instalador de Windows contiene únicamente el ZIP de publicación y arranca
+MSGHub.exe desde %LOCALAPPDATA%\Programs\MSGHub.

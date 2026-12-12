@@ -1,8 +1,7 @@
-const { ACCOUNT_CATALOG, serviceFor } = require('./messaging-accounts.cjs');
-const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, screen, nativeImage, Notification, powerMonitor } = require('electron');
+const { ACCOUNT_CATALOG, serviceFor, isExtraAccount } = require('./messaging-accounts.cjs');
+const { app, BrowserWindow, WebContentsView, ipcMain, dialog, shell, screen, Notification, powerMonitor } = require('electron');
 const path = require('node:path');
 const fsSync = require('node:fs');
-const fs = require('node:fs/promises');
 const { spawn } = require('node:child_process');
 const { setMessagingAudioMuted, applyMessagingAudioPreferences } = require('./audio-mode.cjs');
 const { createTimerService } = require('./timer-service.cjs');
@@ -44,99 +43,9 @@ const loadedViewTargets = new Map();
 let contentTop = 112;
 let currentTheme = 'dark';
 let mutedMessagingServices = new Set();
-let projectsFolder = '';
-const allowedFolderRoots = new Set();
 const notificationPermissionSessions = new WeakSet();
-const ZIP_VIRTUAL_PREFIX = 'zip://';
-function encodeZipPath(archive, entry = '') {
-  const encoded = String(entry).split('/').filter(Boolean).map(part => encodeURIComponent(part)).join('/');
-  return `${ZIP_VIRTUAL_PREFIX}${encodeURIComponent(path.resolve(archive))}!/${encoded}`;
-}
-function decodeZipPath(value) {
-  if (typeof value !== 'string' || !value.startsWith(ZIP_VIRTUAL_PREFIX)) return null;
-  const marker = value.indexOf('!/', ZIP_VIRTUAL_PREFIX.length);
-  if (marker < 0) return null;
-  try {
-    const archive = path.resolve(decodeURIComponent(value.slice(ZIP_VIRTUAL_PREFIX.length, marker)));
-    const entry = value.slice(marker + 2).split('/').filter(Boolean).map(decodeURIComponent).join('/');
-    if (entry.split('/').includes('..')) return null;
-    return { archive, entry };
-  } catch { return null; }
-}
-function runPowerShellScript(script, action, input = {}) {
-  if (process.platform !== 'win32') return Promise.reject(new Error('Esta operación requiere Workhub en Windows.'));
-  const executable = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const scriptPath = path.join(__dirname, script);
-  return new Promise((resolve, reject) => {
-    const child = spawn(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, ...(action ? [action] : [])], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
-    child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
-    child.once('error', reject);
-    child.once('close', code => {
-      if (code !== 0) return reject(new Error(stderr.trim() || `PowerShell terminó con código ${code}.`));
-      try { resolve(stdout.trim() ? JSON.parse(stdout.trim()) : {}); }
-      catch { reject(new Error(stderr.trim() || 'La operación de archivos devolvió una respuesta inválida.')); }
-    });
-    child.stdin.end(Buffer.from(JSON.stringify(input), 'utf8').toString('base64'));
-  });
-}
-// Keep one STA process alive: starting PowerShell for every click caused the delay.
-let clipboardWorker = null;
-let clipboardRequestId = 0;
-const clipboardRequests = new Map();
-function startClipboardWorker() {
-  if (clipboardWorker || process.platform !== 'win32') return;
-  const child = spawn('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'file-clipboard.ps1'), 'server'], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-  clipboardWorker = child;
-  let buffer = '';
-  const fail = error => {
-    if (clipboardWorker !== child) return;
-    clipboardWorker = null;
-    for (const pending of clipboardRequests.values()) { clearTimeout(pending.timer); pending.reject(error); }
-    clipboardRequests.clear();
-  };
-  child.on('error', fail);
-  child.on('exit', () => fail(new Error('El servicio de portapapeles se cerró. Volvé a intentar.')));
-  child.stdin.on('error', fail);
-  child.stderr.on('data', () => {});
-  child.stdout.setEncoding('utf8');
-  child.stdout.on('data', chunk => {
-    buffer += chunk;
-    let newline;
-    while ((newline = buffer.indexOf('\n')) >= 0) {
-      const line = buffer.slice(0, newline).trim(); buffer = buffer.slice(newline + 1);
-      try {
-        const result = JSON.parse(line);
-        const pending = clipboardRequests.get(result.id);
-        if (!pending) continue;
-        clipboardRequests.delete(result.id); clearTimeout(pending.timer);
-        if (result.ok) pending.resolve(result.result || {}); else pending.reject(new Error(result.error));
-      } catch { /* Ignore non-protocol startup output. */ }
-    }
-  });
-}
-function runFileClipboard(action, payload = {}) {
-  if (process.platform !== 'win32') return runPowerShellScript('file-clipboard.ps1', action, payload);
-  startClipboardWorker();
-  return new Promise((resolve, reject) => {
-    const id = ++clipboardRequestId;
-    const timer = setTimeout(() => { clipboardRequests.delete(id); reject(new Error('El portapapeles no respondió.')); clipboardWorker?.kill(); }, 15000);
-    clipboardRequests.set(id, { resolve, reject, timer });
-    clipboardWorker.stdin.write(JSON.stringify({ id, action, payload }) + '\n');
-  });
-}
-app.on('before-quit', () => { desktopUi?.close(); timerQuitting = true; stopActivityMonitor(); clipboardWorker?.kill(); timerService?.shutdown(); });
+app.on('before-quit', () => { desktopUi?.close(); timerQuitting = true; stopActivityMonitor(); timerService?.shutdown(); });
 
-function isUnderAllowedFolder(candidate) {
-  const target = path.resolve(candidate);
-  return [...allowedFolderRoots, ...(projectsFolder ? [projectsFolder] : [])].some(root => {
-    const relative = path.relative(path.resolve(root), target);
-    return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
-  });
-}
-const { injectFilesIntoChat } = require('./chat-file-input.cjs');
 const privateConfig = require('./private-config.cjs').loadPrivateConfig(app.getPath('userData'));
 const gmailAccounts = privateConfig.emails || {};
 const gmailUrl = id => `https://mail.google.com/mail/u/0/?authuser=${encodeURIComponent(gmailAccounts[id] || '')}`;
@@ -396,6 +305,27 @@ function validatedAiTarget(viewId, serviceId) {
     return parsed.protocol === 'https:' && allowed ? parsed.href : sites[serviceId];
   } catch { return sites[serviceId]; }
 }
+// Reusing an extra slot must never reopen the previous account's session.
+const profileFile = path.join(app.getPath('userData'), 'messaging-profiles.json');
+const generations = fsSync.existsSync(profileFile) ? JSON.parse(fsSync.readFileSync(profileFile, 'utf8')) : {};
+function messagingProfile(id) {
+  if (!isExtraAccount(id) || !generations[id]) return null;
+  if (!/^[a-f0-9-]{36}$/.test(generations[id])) throw Error('Identificador de sesión inválido.');
+  return id + '-' + generations[id];
+}
+ipcMain.handle('remove-message-tab', async (event, id) => {
+  if (!win || event.sender !== win.webContents || event.senderFrame !== event.sender.mainFrame || !isExtraAccount(id)) throw Error('Pestaña inválida.');
+  const generation = require('node:crypto').randomUUID();
+  await require('./desktop-update.cjs').atomicJsonAsync(profileFile, { ...generations, [id]: generation });
+  generations[id] = generation;
+  for (const [key, view] of remoteViews) {
+    if (key.split('::').at(-1) !== id) continue;
+    if (currentViews.includes(view)) win.contentView.removeChildView(view);
+    currentViews = currentViews.filter(other => other !== view);
+    remoteViews.delete(key);
+    if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false });
+  }
+});
 function makeView(viewId) {
   // Split and IA panel IDs carry their own WebContents key before `::`,
   // while the final segment names the underlying service.
@@ -407,11 +337,10 @@ function makeView(viewId) {
     // Keep a stable, isolated profile for each service. AI panels use a unique
     // WebContents id but share the profile of the selected AI service.
     const accountId = id.startsWith('calendar-') ? id.replace('calendar-', 'gmail-') : id;
-    const sessionProfile = gmailSessionProfiles[accountId] || accountId;
+    const sessionProfile = messagingProfile(accountId) || gmailSessionProfiles[accountId] || accountId;
     const partition = `persist:workhub-${sessionProfile}`;
     view = new WebContentsView({
-      webPreferences: { partition, contextIsolation: true, sandbox: true, nodeIntegration: false,
-        ...(Boolean(serviceFor(id)) ? { preload: path.join(__dirname, 'attachment-preload.cjs') } : {}) }
+      webPreferences: { partition, contextIsolation: true, sandbox: true, nodeIntegration: false }
     });
     configureNotificationPermissions(view.webContents.session, id);
     if (serviceFor(id)) require('./media-context-menu.cjs').registerMediaContextMenu(view.webContents);
@@ -777,7 +706,7 @@ if (ownsProfile) app.whenReady().then(async () => {
     }
   });
   timerService.subscribe(state => win?.webContents.send('timer-state', state));
-  startClipboardWorker(); showWindow();
+  showWindow();
   require('./desktop-update-ipc.cjs').installDesktopUpdater({ app, ipcMain, dialog, host: () => win, root: path.resolve(__dirname, '..') });
   stopActivityMonitor = startActivityMonitor({powerMonitor,timerService,remoteViews,onReview:showPauseReview,onStatus:status=>timerService.setMonitorStatus(status)});
   if (timerService.getState().reviewPause) showPauseReview();
@@ -908,266 +837,6 @@ ipcMain.handle('set-messaging-mutes', (_event, ids) => {
   mutedMessagingServices = new Set(Array.isArray(ids) ? ids.filter(id => valid.has(id)) : []);
   const changed = applyMessagingAudioPreferences(remoteViews, [...mutedMessagingServices]);
   return { ok:true, muted:[...mutedMessagingServices], changed };
-});
-ipcMain.handle('pick-folder', async () => {
-  const result = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
-  if (result.canceled || !result.filePaths[0]) return null;
-  allowedFolderRoots.add(path.resolve(result.filePaths[0]));
-  return result.filePaths[0];
-});
-ipcMain.handle('ensure-patch-folder', async (_event, folder) => {
-  try {
-    const selected = path.resolve(String(folder || ''));
-    if (!selected || selected === path.parse(selected).root) return null;
-    allowedFolderRoots.add(selected);
-    const updateFolder = path.join(selected, 'Actualizacion');
-    await fs.mkdir(updateFolder, { recursive: true });
-    projectsFolder = selected;
-    return updateFolder;
-  } catch { return null; }
-});
-ipcMain.handle('stage-patches', async (_event, files) => {
-  try {
-    if (!projectsFolder || !Array.isArray(files) || files.length < 1 || files.length > 5) return { ok: false, error: 'Soltá entre 1 y 5 archivos ZIP.' };
-    const updateFolder = path.join(projectsFolder, 'Actualizacion');
-    await fs.mkdir(updateFolder, { recursive: true });
-    const sources = await Promise.all(files.map(async item => {
-      const source = path.resolve(String(item || ''));
-      if (path.extname(source).toLowerCase() !== '.zip') throw new Error('Solo se pueden agregar archivos ZIP.');
-      const stat = await fs.stat(source);
-      if (!stat.isFile() || stat.size > 50 * 1024 * 1024) throw new Error('Cada ZIP debe pesar menos de 50 MB.');
-      return source;
-    }));
-    const added = [];
-    for (const source of sources) {
-      const base = path.basename(source);
-      let destination = path.join(updateFolder, base);
-      let suffix = 1;
-      while (true) {
-        try { await fs.access(destination); destination = path.join(updateFolder, `${base.replace(/\.zip$/i, '')} (${suffix++}).zip`); }
-        catch { break; }
-      }
-      await fs.copyFile(source, destination);
-      added.push(path.basename(destination));
-    }
-    return { ok: true, added };
-  } catch (error) { return { ok: false, error: error.message || 'No se pudieron copiar los ZIP.' }; }
-});
-ipcMain.handle('apply-patch', () => ({ ok: false, error: 'Para instalar el ZIP usá Actualizar en la barra superior de MSG Hub.' }));
-
-ipcMain.handle('list-folder', async (_event, folder) => {
-  try {
-    const virtual = decodeZipPath(String(folder || ''));
-    if (virtual || path.extname(String(folder || '')).toLowerCase() === '.zip') {
-      const archive = virtual?.archive || path.resolve(String(folder));
-      const raw = await runPowerShellScript('zip-files.ps1', 'list', { archive, prefix: virtual?.entry || '' });
-      const zipEntries = Array.isArray(raw) ? raw : raw ? [raw] : [];
-      return zipEntries.map(item => ({ name: item.name, path: encodeZipPath(archive, item.entry), directory: Boolean(item.directory), archive: Boolean(item.directory), archiveEntry: item.entry, archiveFile: archive, size: item.size == null ? null : Number(item.size) }));
-    }
-    const entries = await fs.readdir(folder, { withFileTypes: true });
-    const items = await Promise.all(entries.map(async e => {
-      const fullPath = path.join(folder, e.name);
-      let size = null;
-      if (!e.isDirectory()) { try { size = (await fs.stat(fullPath)).size; } catch {} }
-      const isZip = !e.isDirectory() && path.extname(e.name).toLowerCase() === '.zip';
-      return { name: e.name, path: fullPath, directory: e.isDirectory() || isZip, archive: isZip, size };
-    }));
-    return items.sort((a,b) => Number(b.directory)-Number(a.directory) || a.name.localeCompare(b.name));
-  } catch { return []; }
-});
-ipcMain.handle('create-folder', async (_event, { parent, name } = {}) => {
-  try {
-    const destination = path.resolve(String(parent || ''));
-    const folderName = String(name || '').trim();
-    if (!isUnderAllowedFolder(destination)) throw new Error('Elegí una carpeta habilitada en Documentos.');
-    if (!(await fs.stat(destination)).isDirectory()) throw new Error('La carpeta actual ya no está disponible.');
-    if (!folderName || folderName === '.' || folderName === '..' || /[<>:"/\\|?*\x00-\x1f]/.test(folderName) || /[. ]$/.test(folderName)) throw new Error('Ese nombre no es válido para una carpeta de Windows.');
-    const createdPath = path.join(destination, folderName);
-    await fs.mkdir(createdPath);
-    return { ok: true, path: createdPath };
-  } catch (error) {
-    if (error.code === 'EEXIST') return { ok: false, error: 'Ya existe una carpeta o archivo con ese nombre.' };
-    return { ok: false, error: error.message || 'No se pudo crear la carpeta.' };
-  }
-});
-async function confirmDocumentConflict(name) {
-  const result = await dialog.showMessageBox(win, { type: 'question', title: 'El elemento ya existe', message: `Ya hay un elemento llamado “${name}” en la carpeta de destino.`, detail: 'Elegí si querés sobrescribirlo, conservar ambos con otro nombre o cancelar la operación.', buttons: ['Sobrescribir', 'Conservar ambos con sufijo', 'Cancelar'], defaultId: 2, cancelId: 2, noLink: true });
-  return result.response;
-}
-async function suffixedDestination(folder, name) {
-  const parsed = path.parse(name);
-  for (let index = 1; ; index++) {
-    const candidate = path.join(folder, `${parsed.name} (${index})${parsed.ext}`);
-    try { await fs.lstat(candidate); } catch { return candidate; }
-  }
-}
-function sameVolume(source, destination) {
-  return path.parse(path.resolve(source)).root.toLowerCase() === path.parse(path.resolve(destination)).root.toLowerCase();
-}
-async function materializeZipItem(item, stagingRoot) {
-  const virtual = decodeZipPath(String(item.path || ''));
-  if (!virtual) return { path: path.resolve(String(item.path || '')), temporary: false, fromArchive: false };
-  const name = path.basename(virtual.entry) || path.basename(virtual.archive, path.extname(virtual.archive));
-  const isDirectory = Boolean(item.directory);
-  const output = path.join(stagingRoot, name || 'Contenido');
-  const result = await runPowerShellScript('zip-files.ps1', 'extract', { archive: virtual.archive, entry: virtual.entry, directory: isDirectory, destination: isDirectory ? output : stagingRoot });
-  if (!Number(result.count)) throw new Error(`No se encontró “${name}” dentro del ZIP.`);
-  return { path: output, temporary: true, fromArchive: true };
-}
-async function transferDocumentItems(items, destinationFolder, requestedOperation = 'auto') {
-  const destination = path.resolve(String(destinationFolder || ''));
-  if (!isUnderAllowedFolder(destination)) throw new Error('Elegí como destino una carpeta habilitada en Documentos.');
-  if (!(await fs.stat(destination)).isDirectory()) throw new Error('La carpeta de destino ya no está disponible.');
-  if (!Array.isArray(items) || !items.length) throw new Error('No hay archivos seleccionados para transferir.');
-  const staging = await fs.mkdtemp(path.join(app.getPath('temp'), 'workhub-docs-'));
-  let transferred = 0;
-  try {
-    for (const raw of items) {
-      const item = typeof raw === 'string' ? { path: raw } : raw || {};
-      const itemStaging = await fs.mkdtemp(path.join(staging, 'item-'));
-      const sourceInfo = await materializeZipItem(item, itemStaging);
-      const source = sourceInfo.path;
-      const info = await fs.stat(source);
-      const directory = info.isDirectory();
-      const name = path.basename(source);
-      if (directory && (destination === source || destination.startsWith(`${source}${path.sep}`))) throw new Error('No se puede mover una carpeta dentro de sí misma.');
-      const operation = sourceInfo.fromArchive ? 'copy' : requestedOperation === 'auto' ? (sameVolume(source, destination) ? 'move' : 'copy') : requestedOperation;
-      if (!['copy', 'move'].includes(operation)) throw new Error('La operación solicitada no es válida.');
-      if (!sourceInfo.fromArchive && path.dirname(source).toLowerCase() === destination.toLowerCase()) continue;
-      let target = path.join(destination, name);
-      let existing = false;
-      try { await fs.lstat(target); existing = true; } catch {}
-      if (existing) {
-        const choice = await confirmDocumentConflict(name);
-        if (choice === 2) return { ok: false, cancelled: true, transferred };
-        if (choice === 1) target = await suffixedDestination(destination, name);
-        else await fs.rm(target, { recursive: true, force: true });
-      }
-      if (operation === 'move' && !sourceInfo.fromArchive) {
-        try { await fs.rename(source, target); }
-        catch (error) {
-          if (error.code !== 'EXDEV') throw error;
-          if (directory) await fs.cp(source, target, { recursive: true, errorOnExist: true, force: false });
-          else await fs.copyFile(source, target, fsSync.constants.COPYFILE_EXCL);
-          try { await fs.rm(source, { recursive: directory }); }
-          catch (removeError) { await fs.rm(target, { recursive: true, force: true }).catch(() => {}); throw removeError; }
-        }
-      } else if (directory) await fs.cp(source, target, { recursive: true, errorOnExist: true, force: false });
-      else await fs.copyFile(source, target, fsSync.constants.COPYFILE_EXCL);
-      transferred++;
-    }
-    return { ok: true, transferred };
-  } finally { await fs.rm(staging, { recursive: true, force: true }).catch(() => {}); }
-}
-ipcMain.handle('transfer-files', async (_event, { items, destinationFolder, operation } = {}) => {
-  try { return await transferDocumentItems(items, destinationFolder, operation || 'auto'); }
-  catch (error) { return { ok: false, error: error.message || 'No se pudieron transferir los archivos.' }; }
-});
-ipcMain.handle('move-file', async (_event, { source, destinationFolder } = {}) => {
-  try { return await transferDocumentItems([{ path: source }], destinationFolder, 'move'); }
-  catch (error) { return { ok: false, error: error.message || 'No se pudo mover el archivo.' }; }
-});
-ipcMain.handle('trash-files', async (_event, items) => {
-  let removed = 0;
-  try {
-    if (!Array.isArray(items) || !items.length) throw new Error('No hay elementos seleccionados.');
-    const paths = [...new Set(items.map(item => String(item.path || '')))];
-    for (const source of paths) {
-      if (!source || source.startsWith('zip://') || !isUnderAllowedFolder(path.resolve(source))) throw new Error('Solo podés eliminar elementos de las carpetas habilitadas.');
-      if (path.resolve(source) === path.parse(path.resolve(source)).root) throw new Error('No se puede eliminar una unidad.');
-    }
-    const answer = await dialog.showMessageBox(win, { type: 'question', title: 'Enviar a la Papelera', message: `¿Enviar ${paths.length} elemento(s) a la Papelera?`, detail: paths.map(source => path.basename(source)).slice(0,8).join('\n'), buttons: ['Cancelar', 'Enviar a la Papelera'], defaultId: 0, cancelId: 0, noLink: true });
-    if (answer.response !== 1) return { cancelled: true };
-    for (const source of paths) { await shell.trashItem(source); removed++; }
-    return { ok: true, removed };
-  } catch (error) { return { ok: false, removed, error: error.message }; }
-});
-ipcMain.handle('file-clipboard-read', async () => {
-  try { return await runFileClipboard('read'); }
-  catch (error) { return { paths: [], operation: 'copy', error: error.message }; }
-});
-ipcMain.handle('file-clipboard-clear', async () => {
-  try { await runFileClipboard('clear'); return { ok: true }; }
-  catch (error) { return { ok: false, error: error.message }; }
-});
-require('./attachment-drag.cjs').registerAttachmentDrag({
-  ipcMain,
-  source: () => win?.webContents,
-  allowedPath: isUnderAllowedFolder,
-  deliverFiles: (contents, files) => injectFilesIntoChat(contents.debugger, files),
-  allowedTarget: contents => {
-    const entry = [...remoteViews].find(([, view]) => view.webContents === contents && currentViews.includes(view));
-    if (!entry) return false;
-    const service = entry[0].split('::').at(-1);
-    if (!serviceFor(service)) return false;
-    try {
-      const url = new URL(contents.getURL());
-      return url.protocol === 'https:' && (
-        service.startsWith('telegram')
-          ? url.hostname === 'web.telegram.org'
-          : url.hostname === 'web.whatsapp.com'
-      );
-    } catch { return false; }
-  }
-});
-ipcMain.handle('file-clipboard-write', async (_event, { items, operation } = {}) => {
-  try {
-    const exportsRoot = path.join(app.getPath('userData'), 'document-clipboard');
-    await fs.mkdir(exportsRoot, { recursive: true });
-    const prepared = [];
-    let fromArchive = false;
-    for (const raw of (Array.isArray(items) ? items : [])) {
-      const item = typeof raw === 'string' ? { path: raw } : raw || {};
-      if (decodeZipPath(String(item.path || ''))) {
-        fromArchive = true;
-        const dir = await fs.mkdtemp(path.join(exportsRoot, 'zip-'));
-        prepared.push((await materializeZipItem(item, dir)).path);
-      } else prepared.push(path.resolve(String(item.path || '')));
-    }
-    await runFileClipboard('write', { paths: prepared, operation: fromArchive ? 'copy' : operation === 'move' ? 'move' : 'copy' });
-    return { ok: true };
-  } catch (error) { return { ok: false, error: error.message || 'No se pudo usar el portapapeles de Windows.' }; }
-});
-ipcMain.handle('start-file-drag', async (event, { items, operation } = {}) => {
-  const selected = (Array.isArray(items) ? items : []).map(raw => typeof raw === 'string' ? { path:raw } : raw || {}).filter(item => item.path);
-  if (!selected.length) return {ok:false,error:'No hay archivos seleccionados.'};
-  for (const item of selected) {
-    const virtual = decodeZipPath(String(item.path));
-    const diskPath = virtual ? virtual.archive : path.resolve(String(item.path));
-    if (!isUnderAllowedFolder(diskPath)) return {ok:false,error:'El archivo debe estar dentro de una carpeta elegida en Documentos.'};
-  }
-  // Electron's native OLE drag gives the target WebContents a real File. Use it
-  // for the common one-file case so WhatsApp/Telegram/AI can receive uploads.
-  if (selected.length === 1 && !decodeZipPath(String(selected[0].path)) && !selected[0].directory) {
-    try {
-      const file = path.resolve(String(selected[0].path));
-      const icon = nativeImage.createFromBuffer(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAL0lEQVR4nO3OIQEAAAgDMOrSgBokhhg3E/Ornr2kEhAQEBAQEBAQEBAQSAceNzPEiHZRkTIAAAAASUVORK5CYII=','base64'));
-      event.sender.startDrag({ file, icon });
-      return {ok:true};
-    } catch (error) { return {ok:false,error:error.message || 'No se pudo iniciar el arrastre.'}; }
-  }
-  const staging = await fs.mkdtemp(path.join(app.getPath('temp'), 'msghub-drag-'));
-  try {
-    const prepared = [];
-    let fromArchive = false;
-    for (const item of selected) {
-      if (decodeZipPath(String(item.path))) fromArchive = true;
-      const itemStaging = await fs.mkdtemp(path.join(staging, 'item-'));
-      prepared.push((await materializeZipItem(item, itemStaging)).path);
-    }
-    await runPowerShellScript('native-file-drag.ps1', '', { paths: prepared, operation: fromArchive ? 'copy' : operation || 'auto' });
-    return { ok: true };
-  } catch (error) { return { ok: false, error: error.message || 'No se pudo iniciar el arrastre.' }; }
-  finally { await fs.rm(staging, { recursive: true, force: true }).catch(() => {}); }
-});
-ipcMain.handle('open-file', async (_event, file) => {
-  const virtual = decodeZipPath(String(file || ''));
-  if (!virtual) return shell.openPath(file);
-  const temporary = await fs.mkdtemp(path.join(app.getPath('temp'), 'workhub-open-'));
-  try {
-    await runPowerShellScript('zip-files.ps1', 'extract', { archive: virtual.archive, entry: virtual.entry, directory: false, destination: temporary });
-    return await shell.openPath(path.join(temporary, path.basename(virtual.entry)));
-  } catch (error) { await fs.rm(temporary, { recursive: true, force: true }).catch(() => {}); return error.message || 'No se pudo abrir el archivo del ZIP.'; }
 });
 ipcMain.handle('window-control', (_event, action) => {
   if (!win) return;
