@@ -18,6 +18,13 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE previous,LPWSTR command,int sho
     swprintf(recovery,32768,L"%ls\\.msghub-updates\\recovery-runtime\\MSGHubEngine.exe",root);
     swprintf(ready,32768,L"%ls\\.msghub-updates\\recovery-runtime\\.ready",root);
     if(GetFileAttributesW(ready)!=INVALID_FILE_ATTRIBUTES && GetFileAttributesW(active)!=INVALID_FILE_ATTRIBUTES && GetFileAttributesW(recovery)!=INVALID_FILE_ATTRIBUTES)wcscpy(runtime,recovery);
+    // The stable bootstrap runs recovery and passes this environment to Electron.
+    // Keep the URL out of the child command line so query text cannot become a switch.
+    int argc=0;
+    LPWSTR *argv=CommandLineToArgvW(GetCommandLineW(),&argc);
+    LPCWSTR draft=argv && argc==2 && _wcsnicmp(argv[1],L"msghub://",9)==0 ? argv[1] : NULL;
+    SetEnvironmentVariableW(L"MSGHUB_WHATSAPP_DRAFT_URL",draft);
+    if(argv)LocalFree(argv);
     SetEnvironmentVariableW(L"ELECTRON_RUN_AS_NODE",L"1");
     swprintf(cmd,65536,L"\"%ls\" \"%ls\"",runtime,bootstrap);
     STARTUPINFOW si={0};PROCESS_INFORMATION pi={0};si.cb=sizeof(si);si.dwFlags=STARTF_USESHOWWINDOW;si.wShowWindow=SW_HIDE;

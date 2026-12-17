@@ -10,7 +10,13 @@ contextBridge.exposeInMainWorld('workhub', {
     ipcRenderer.on('timer-state', listener);
     return () => ipcRenderer.removeListener('timer-state', listener);
   },
-  layout: (ids, top, splitIds = null, splitRatio = 50, aiLayoutIds = null, aiRatios = null, aiViewTargets = null) => ipcRenderer.invoke('layout-views', { ids, top, splitIds, splitRatio, aiLayoutIds, aiRatios, aiViewTargets }),
+  layout: (ids, top, splitIds = null, splitRatio = 50, aiLayoutIds = null, aiRatios = null, aiViewTargets = null, whatsAppDraftId = null) => ipcRenderer.invoke('layout-views', { ids, top, splitIds, splitRatio, aiLayoutIds, aiRatios, aiViewTargets, whatsAppDraftId }),
+  getWhatsAppDraft: () => ipcRenderer.invoke('get-whatsapp-draft'),
+  onWhatsAppDraft: callback => {
+    const listener = (_event, id) => callback(id);
+    ipcRenderer.on('whatsapp-draft', listener);
+    return () => ipcRenderer.removeListener('whatsapp-draft', listener);
+  },
   onSplitRatiosChanged: callback => {
     const listener = (_event, ratios) => callback(ratios);
     ipcRenderer.on('split-ratios-changed', listener);

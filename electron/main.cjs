@@ -6,6 +6,9 @@ const { spawn } = require('node:child_process');
 const { setMessagingAudioMuted, applyMessagingAudioPreferences } = require('./audio-mode.cjs');
 const { createTimerService } = require('./timer-service.cjs');
 const { startActivityMonitor } = require('./activity-monitor.cjs');
+const { whatsappDraftUrl } = require('./whatsapp-draft.cjs');
+const personalWhatsApp = 'wa-personal';
+const desktopLauncher = path.resolve(__dirname, '../MSGHub.exe');
 let stopActivityMonitor = () => {};
 let pauseReviewWindow = null;
 let timerQuitting = false;
@@ -13,9 +16,25 @@ let timerQuitting = false;
 app.setName('MSG Hub');
 app.setPath('userData', path.join(app.getPath('appData'), 'MSG Hub'));
 app.setAppUserModelId('agency.neyen.msghub');
-const ownsProfile = app.requestSingleInstanceLock();
+const launchLink = process.env.MSGHUB_WHATSAPP_DRAFT_URL;
+delete process.env.MSGHUB_WHATSAPP_DRAFT_URL;
+const initialDraftUrl = whatsappDraftUrl(launchLink);
+const ownsProfile = app.requestSingleInstanceLock(initialDraftUrl ? { whatsAppLink: launchLink } : {});
 if (!ownsProfile) app.quit();
-app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+let draftSequence = initialDraftUrl ? 1 : 0;
+let pendingDraft = initialDraftUrl ? { id: draftSequence, url: initialDraftUrl } : null;
+app.on('second-instance', (_event, _args, _cwd, data) => {
+  const url = whatsappDraftUrl(data?.whatsAppLink);
+  if (url) {
+    pendingDraft = { id: ++draftSequence, url };
+    win?.webContents.send('whatsapp-draft', pendingDraft.id);
+  }
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+});
 let desktopUi = null;
 
 let win;
@@ -667,7 +686,7 @@ function showWindow() {
     icon: path.join(__dirname, '../assets/msghub.ico'),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
-  require('./desktop-branding.cjs').applyDesktopBranding({app,shell,win,exe:path.resolve(__dirname,'../MSGHub.exe')});
+  require('./desktop-branding.cjs').applyDesktopBranding({app,shell,win,exe:desktopLauncher});
   win.maximize();
   win.setMenu(null);
   win.setMenuBarVisibility(false);
@@ -685,6 +704,9 @@ function showWindow() {
   win.on('closed', () => { win = null; currentViews = []; });
 }
 if (ownsProfile) app.whenReady().then(async () => {
+  if (process.platform === 'win32' && fsSync.existsSync(desktopLauncher) && !app.isDefaultProtocolClient('msghub', desktopLauncher)) {
+    app.setAsDefaultProtocolClient('msghub', desktopLauncher);
+  }
   if (!process.argv.includes('--dev')) desktopUi = await require('./desktop-ui-server.cjs').startDesktopUi({ root: path.resolve(__dirname, '..') });
   timerService = createTimerService({
     filePath: path.join(app.getPath('userData'), 'work-timer.json'),
@@ -713,10 +735,24 @@ if (ownsProfile) app.whenReady().then(async () => {
 }).catch(error => { dialog.showErrorBox('No se pudo abrir MSG Hub', error.message); app.quit(); });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('activate', () => { if (!win) showWindow(); });
-ipcMain.handle('layout-views', (_event, { ids, top, splitIds, splitRatio, aiLayoutIds, aiRatios, aiViewTargets }) => {
+function isMainRenderer(event) {
+  return win && event.sender === win.webContents && event.senderFrame === event.sender.mainFrame;
+}
+ipcMain.handle('get-whatsapp-draft', event => isMainRenderer(event) ? pendingDraft?.id : undefined);
+ipcMain.handle('layout-views', (event, { ids, top, splitIds, splitRatio, aiLayoutIds, aiRatios, aiViewTargets, whatsAppDraftId }) => {
   if (!win) return;
   contentTop = Math.max(80, Math.round(top || 112));
   layoutViews(Array.isArray(ids) ? ids : [], win.getContentBounds(), Array.isArray(splitIds) ? splitIds : null, splitRatio, Array.isArray(aiLayoutIds) ? aiLayoutIds : null, aiRatios, aiViewTargets);
+  if (!pendingDraft || whatsAppDraftId !== pendingDraft.id || !isMainRenderer(event)) return;
+  const view = remoteViews.get(personalWhatsApp);
+  if (!view || currentViews.length !== 1 || currentViews[0] !== view) return;
+
+  const { url } = pendingDraft;
+  pendingDraft = null;
+  // WhatsApp Web fills the composer when opening this click-to-chat page.
+  view.webContents.loadURL(url).catch(error => {
+    if (error.code !== 'ERR_ABORTED') win?.webContents.send('view-error', { id: personalWhatsApp, code: error.code || 'LOAD_FAILED' });
+  });
 });
 function showPauseReview() {
   if (!win || timerQuitting || !timerService.getState().reviewPause) return;

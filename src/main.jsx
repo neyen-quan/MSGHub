@@ -7,6 +7,8 @@ import TasksPane from './TasksPane.jsx';
 import './style.css';
 import messagingAccounts from '../electron/messaging-accounts.cjs';
 const { MAX_ACCOUNTS, loadAccounts, addAccount, isExtraAccount } = messagingAccounts;
+const PERSONAL_WHATSAPP_ONLY = ['wa-personal'];
+const MESSAGING_PANEL_ONLY = [{ section: 'messaging' }];
 
 const LOCAL_CONFIG = window.workhub?.privateConfig || {};
 const EMAILS = [
@@ -108,7 +110,8 @@ function removeTab(items, tabId) {
 }
 
 function App() {
-  const [tab, setTab] = useState(() => {
+  const [whatsAppDraftId, setWhatsAppDraftId] = useState(null);
+  const [savedTab, setTab] = useState(() => {
     try { const saved = JSON.parse(localStorage.getItem('workhub-global-panels') || 'null'); const active = Array.isArray(saved) ? [...saved].reverse().find(panel => TAB_IDS.includes(panel?.section))?.section : null; if (active) return active; } catch {}
     return 'messaging';
   });
@@ -139,7 +142,7 @@ function App() {
   const [aiGridRatios, setAiGridRatios] = useState(() => {
     try { const saved = JSON.parse(localStorage.getItem('workhub-ai-grid-ratios') || 'null'); return { x: Math.max(25,Math.min(75,Number(saved?.x)||50)), x2: Math.max(43,Math.min(82,Number(saved?.x2)||66.67)), y: Math.max(25,Math.min(75,Number(saved?.y)||50)) }; } catch { return { x:50, x2:66.67, y:50 }; }
   });
-  const [globalPanels, setGlobalPanels] = useState(() => {
+  const [savedGlobalPanels, setGlobalPanels] = useState(() => {
     try { const saved = JSON.parse(localStorage.getItem('workhub-global-panels') || 'null'); const valid = Array.isArray(saved) ? saved.filter(panel => TAB_IDS.includes(panel?.section)).slice(0,4) : []; return valid.length ? valid : [{ section: 'messaging' }]; } catch { return [{ section: 'messaging' }]; }
   });
   const [navItems, setNavItems] = useState(loadNavItems);
@@ -149,14 +152,14 @@ function App() {
   const [tabContext, setTabContext] = useState(null);
   const [folderDialog, setFolderDialog] = useState(null);
   const [theme, setTheme] = useState(() => localStorage.getItem('workhub-theme') === 'light' ? 'light' : 'dark');
-  const [visibleMessageIds, setVisibleMessageIds] = useState(() => {
+  const [savedVisibleMessageIds, setVisibleMessageIds] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('workhub-visible-messaging-apps') || 'null');
       const valid = Array.isArray(saved) ? MESSAGING_APPS.map(app => app.id).filter(id => saved.includes(id)) : [];
       return valid.length ? valid : ['wa-personal'];
     } catch { return ['wa-personal']; }
   });
-  const [activeMessageId, setActiveMessageId] = useState(() => {
+  const [savedActiveMessageId, setActiveMessageId] = useState(() => {
     const saved = localStorage.getItem('workhub-active-messaging-app');
     return MESSAGING_APPS.some(app => app.id === saved) ? saved : 'wa-personal';
   });
@@ -180,6 +183,10 @@ function App() {
   const [calendarAccount, setCalendarAccount] = useState('gmail-laacade');
   const [viewError, setViewError] = useState(null);
   const [layoutKey, setLayoutKey] = useState(0);
+  const tab = whatsAppDraftId ? 'messaging' : savedTab;
+  const globalPanels = whatsAppDraftId ? MESSAGING_PANEL_ONLY : savedGlobalPanels;
+  const visibleMessageIds = whatsAppDraftId ? PERSONAL_WHATSAPP_ONLY : savedVisibleMessageIds;
+  const activeMessageId = whatsAppDraftId ? PERSONAL_WHATSAPP_ONLY[0] : savedActiveMessageId;
   const inDesktop = Boolean(window.workhub);
   const [desktopUpdating, setDesktopUpdating] = useState(false);
   const [desktopVersion, setDesktopVersion] = useState('1.7.0');
@@ -218,10 +225,10 @@ function App() {
   useEffect(() => { localStorage.setItem('workhub-ai-visible-tabs', JSON.stringify(selectedAiTabs.map(item => item.id))); }, [selectedAiTabs]);
   useEffect(() => { localStorage.setItem('workhub-ai-grid-ratios', JSON.stringify(aiGridRatios)); }, [aiGridRatios]);
   useEffect(() => { localStorage.setItem('workhub-selected-mail-accounts', JSON.stringify(selectedMailIds)); }, [selectedMailIds]);
-  useEffect(() => { localStorage.setItem('workhub-visible-messaging-apps', JSON.stringify(visibleMessageIds)); }, [visibleMessageIds]);
-  useEffect(() => { localStorage.setItem('workhub-active-messaging-app', activeMessageId); }, [activeMessageId]);
+  useEffect(() => { localStorage.setItem('workhub-visible-messaging-apps', JSON.stringify(savedVisibleMessageIds)); }, [savedVisibleMessageIds]);
+  useEffect(() => { localStorage.setItem('workhub-active-messaging-app', savedActiveMessageId); }, [savedActiveMessageId]);
 
-  useEffect(() => { localStorage.setItem('workhub-global-panels', JSON.stringify(globalPanels)); }, [globalPanels]);
+  useEffect(() => { localStorage.setItem('workhub-global-panels', JSON.stringify(savedGlobalPanels)); }, [savedGlobalPanels]);
   useEffect(() => { localStorage.setItem('msghub-tab-names', JSON.stringify(tabNames)); }, [tabNames]);
   useEffect(() => { localStorage.setItem('msghub-messaging-app-names', JSON.stringify(messagingAppNames)); }, [messagingAppNames]);
 
@@ -259,7 +266,7 @@ function App() {
       if (chrome) {
         const globalIds = modalOpen ? null : mixedGlobalPanels ? globalViewIds : tab === 'messaging' && viewIds.length > 1 ? viewIds : null;
         const aiIds = !modalOpen && (multiAiGlobal ? globalViewIds : tab === 'ai' && !mixedGlobalPanels ? viewIds : null);
-        window.workhub.layout(modalOpen ? [] : globalIds ? [] : viewIds, top, globalIds, aiGridRatios.x, aiIds, aiGridRatios, viewTargets);
+        window.workhub.layout(modalOpen ? [] : globalIds ? [] : viewIds, top, globalIds, aiGridRatios.x, aiIds, aiGridRatios, viewTargets, whatsAppDraftId);
       }
     };
     const frame = requestAnimationFrame(update);
@@ -268,7 +275,19 @@ function App() {
     if (chrome) observer.observe(chrome);
     window.addEventListener('resize', update);
     return () => { cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener('resize', update); };
-  }, [inDesktop, viewIds, layoutKey, tabContext, folderDialog, aiChatDialog, messageDialog, globalViewIds, mixedGlobalPanels, multiAiGlobal, tab, viewTargets]);
+  }, [inDesktop, viewIds, layoutKey, tabContext, folderDialog, aiChatDialog, messageDialog, globalViewIds, mixedGlobalPanels, multiAiGlobal, tab, viewTargets, whatsAppDraftId]);
+
+  useEffect(() => {
+    if (!inDesktop) return;
+    function selectWhatsAppDraft(id) {
+      if (!id) return;
+      setWhatsAppDraftId(current => Math.max(current || 0, id));
+      setViewError(null);
+    }
+    const unsubscribe = window.workhub.onWhatsAppDraft(selectWhatsAppDraft);
+    window.workhub.getWhatsAppDraft().then(selectWhatsAppDraft).catch(() => {});
+    return unsubscribe;
+  }, [inDesktop]);
 
   useEffect(() => {
     if (!inDesktop || !window.workhub.onSplitRatiosChanged) return;
@@ -414,6 +433,7 @@ function App() {
     setTab('gmail'); setViewError(null); setLayoutKey(n => n + 1);
   }
   function selectTab(id) {
+    setWhatsAppDraftId(null);
     setGlobalPanels([{ section: id, ...(id === 'ai' ? { sub: activeAiTab.id } : {}) }]);
     if (id === 'ai') setVisibleAiTabIds([activeAiTab.id]);
     setTab(id); setViewError(null); setLayoutKey(n => n + 1);
@@ -458,6 +478,7 @@ function App() {
     setTab(next.at(-1)?.section || section); setViewError(null); setLayoutKey(n => n + 1);
   }
   function toggleNavPanel(section) {
+    setWhatsAppDraftId(null);
     if (section !== 'ai') { toggleGlobalPanel(section); return; }
     const currentAi = globalPanels.filter(panel => panel.section === 'ai');
     if (currentAi.length) {
@@ -495,7 +516,7 @@ function App() {
     try {
       await window.workhub.removeMessageTab(id);
       const next = messageAccounts.filter(account => account.id !== id);
-      const visible = visibleMessageIds.filter(item => item !== id);
+      const visible = savedVisibleMessageIds.filter(item => item !== id);
       if (!visible.length) visible.push(messageOrder.find(item => item !== id) || 'wa-personal');
       localStorage.setItem('msghub-messaging-accounts', JSON.stringify(next));
       setMessageAccounts(next);
@@ -503,12 +524,13 @@ function App() {
       setMessagingAppNames(({ [id]: removed, ...names }) => names);
       setMutedMessageIds(current => current.filter(item => item !== id));
       setVisibleMessageIds(visible);
-      if (activeMessageId === id) setActiveMessageId(visible[0]);
+      if (savedActiveMessageId === id) setActiveMessageId(visible[0]);
       setViewError(null);
     } catch (error) { window.alert('No se pudo quitar la pestaña. ' + error.message); }
     finally { setTabContext(null); }
   }
   function focusMessageApp(id) {
+    setWhatsAppDraftId(null);
     setActiveMessageId(id);
     setVisibleMessageIds([id]);
     setGlobalPanels([{ section: 'messaging' }]);
@@ -517,6 +539,7 @@ function App() {
     setLayoutKey(n => n + 1);
   }
   function toggleMessageVisible(id) {
+    setWhatsAppDraftId(null);
     const selected = visibleMessageIds;
     let next = selected;
     if (selected.includes(id)) {

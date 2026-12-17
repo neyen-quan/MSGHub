@@ -21,7 +21,7 @@ function packageWindows(){
  else{
   const native=path.join(root,'.build','native');fs.mkdirSync(native,{recursive:true});
   run('rc.exe',['/nologo','/fo'+path.join(native,'launcher.res'),'msghub-launcher.rc'],{cwd:path.join(root,'native')});
-  run('cl.exe',['/nologo','/utf-8','/O1','/MT','/DUNICODE','/D_UNICODE','/D_CRT_SECURE_NO_WARNINGS','/Fo'+path.join(native,'launcher.obj'),path.join(root,'native/msghub-launcher.c'),path.join(native,'launcher.res'),'/Fe'+path.join(out,'MSGHub.exe'),'/link','/SUBSYSTEM:WINDOWS','user32.lib']);
+  run('cl.exe',['/nologo','/utf-8','/O1','/MT','/DUNICODE','/D_UNICODE','/D_CRT_SECURE_NO_WARNINGS','/Fo'+path.join(native,'launcher.obj'),path.join(root,'native/msghub-launcher.c'),path.join(native,'launcher.res'),'/Fe'+path.join(out,'MSGHub.exe'),'/link','/SUBSYSTEM:WINDOWS','user32.lib','shell32.lib']);
  }
  const python=process.env.PYTHON||'python';const zip=path.join(release,'MSGHub-'+pkg.version+'-Windows-x64.zip');
  run(python,[path.join(__dirname,'package-files.py'),'package',out,zip,pkg.version,pkg.devDependencies.electron,fingerprint]);return {out,zip};
